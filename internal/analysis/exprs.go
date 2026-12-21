@@ -642,7 +642,15 @@ func (r *Resolver) certainBranch(f *File, s, e, depth int) (TypeRef, bool) {
 	if code[s].Kind == kotlin.LBrace && matchFwd(code, s) == e {
 		return r.certainBlock(f, s, e, depth)
 	}
-	return r.certainRange(f, s, e, depth)
+	ref, ok := r.certainRange(f, s, e, depth)
+	if ok && ref.Full.Nullable && code[e].Kind == kotlin.Ident {
+		// `if (d != null) d else n`: a branch naming a nullable value may be smart cast by the
+		// condition; it is nullable only when nothing narrows it
+		if _, st, ok2 := r.certainFrom(f, e, depth+1); ok2 && st == s && !r.nullableCertain(f, s, e) {
+			return TypeRef{}, false
+		}
+	}
+	return ref, ok
 }
 
 // ifBranches returns the code ranges of the two branches of the `if (...) a else b` expression
@@ -989,7 +997,11 @@ func (r *Resolver) syntheticMembers(recv Type, name string) []Target {
 	if !ok || len(cands) != 1 {
 		return nil
 	}
-	c := cands[0]
+	return r.syntheticOf(cands[0], name)
+}
+
+// syntheticOf returns the compiler-generated member name of class c (see syntheticMembers).
+func (r *Resolver) syntheticOf(c Target, name string) []Target {
 	d := c.Decl
 	if d.Kind != kotlin.KindClass {
 		return nil
@@ -1273,4 +1285,21 @@ func (r *Resolver) superType(f *File, off int) (TypeRef, bool) {
 		return TypeRef{}, false
 	}
 	return TypeRef{Name: name, Full: Type{Name: name}}, true
+}
+
+// SyntheticMembersOf lists the compiler-generated members of class c that are not declared in
+// source: a data class's `copy` and `componentN` functions.
+func (r *Resolver) SyntheticMembersOf(c Target) []Target {
+	if !c.Decl.HasModifier("data") {
+		return nil
+	}
+	out := r.syntheticOf(c, "copy")
+	n := 0
+	for _, p := range c.Decl.Params {
+		if p.Kind == kotlin.KindProperty {
+			n++
+			out = append(out, r.syntheticOf(c, "component"+itoa(n))...)
+		}
+	}
+	return out
 }

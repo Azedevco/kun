@@ -44,6 +44,10 @@ type Server struct {
 	optInKnown  bool        // project-wide opt-ins of the build are known (opt-in checks need them)
 	reqID       int
 	docs        atomic.Pointer[kdoc.Store] // library documentation from -sources.jar
+
+	semResults map[string]semanticResult // last full semantic tokens per document (for deltas)
+	semSeq     int
+	watchDyn   bool // client can register file watchers dynamically
 }
 
 // NewServer creates a server speaking over r/w.
@@ -162,6 +166,7 @@ func (s *Server) dispatch(method string, raw json.RawMessage) (any, *jsonrpc.Err
 	case "initialize":
 		return call(raw, s.initialize)
 	case "initialized":
+		s.registerWatchers()
 		s.loadWorkspace()
 		return nil, nil
 	case "shutdown":
@@ -202,23 +207,16 @@ func (s *Server) dispatch(method string, raw json.RawMessage) (any, *jsonrpc.Err
 		p, err := decode[DidCloseParams](raw)
 		if err == nil {
 			s.ws.Close(p.TextDocument.URI)
+			delete(s.semResults, p.TextDocument.URI)
 			s.conn.Notify("textDocument/publishDiagnostics", PublishDiagnosticsParams{URI: p.TextDocument.URI, Diagnostics: []Diagnostic{}})
 		}
 		return nil, nil
 	case "workspace/didChangeWatchedFiles":
 		p, err := decode[DidChangeWatchedFilesParams](raw)
 		if err == nil {
-			for _, c := range p.Changes {
-				if f := s.ws.Get(c.URI); f != nil && f.Open {
-					continue
-				}
-				if c.Type == 3 {
-					s.ws.Remove(c.URI)
-				} else {
-					s.ws.Close(c.URI) // reload from disk
-				}
+			if s.applyWatchedChanges(p.Changes) {
+				s.refreshOpenDiagnostics()
 			}
-			s.refreshOpenDiagnostics()
 		}
 		return nil, nil
 	case "textDocument/hover":
@@ -254,7 +252,25 @@ func (s *Server) dispatch(method string, raw json.RawMessage) (any, *jsonrpc.Err
 	case "textDocument/foldingRange":
 		return call(raw, s.foldingRange)
 	case "textDocument/semanticTokens/full":
-		return call(raw, s.semanticTokens)
+		return call(raw, s.semanticTokensFull)
+	case "textDocument/semanticTokens/full/delta":
+		return call(raw, s.semanticTokensDelta)
+	case "textDocument/semanticTokens/range":
+		return call(raw, s.semanticTokensRange)
+	case "textDocument/selectionRange":
+		return call(raw, s.selectionRange)
+	case "textDocument/prepareTypeHierarchy":
+		return call(raw, s.prepareTypeHierarchy)
+	case "typeHierarchy/supertypes":
+		return call(raw, s.typeHierarchySupertypes)
+	case "typeHierarchy/subtypes":
+		return call(raw, s.typeHierarchySubtypes)
+	case "textDocument/prepareCallHierarchy":
+		return call(raw, s.prepareCallHierarchy)
+	case "callHierarchy/incomingCalls":
+		return call(raw, s.incomingCalls)
+	case "callHierarchy/outgoingCalls":
+		return call(raw, s.outgoingCalls)
 	case "textDocument/formatting":
 		return call(raw, s.formatting)
 	case "textDocument/rangeFormatting":
@@ -274,6 +290,7 @@ func (s *Server) initialize(p InitializeParams) any {
 	s.initialized = true
 	s.snippets = p.Capabilities.TextDocument.Completion.CompletionItem.SnippetSupport
 	s.progress = p.Capabilities.Window.WorkDoneProgress
+	s.watchDyn = p.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
 	if v, ok := p.InitializationOptions["dependencies"].(bool); ok {
 		s.depsEnabled = v
 	}
@@ -326,8 +343,12 @@ func (s *Server) initialize(p InitializeParams) any {
 			"inlayHintProvider": true,
 			"semanticTokensProvider": map[string]any{
 				"legend": map[string]any{"tokenTypes": semanticTypes, "tokenModifiers": semanticModifiers},
-				"full":   true,
+				"full":   map[string]any{"delta": true},
+				"range":  true,
 			},
+			"selectionRangeProvider": true,
+			"callHierarchyProvider":  true,
+			"typeHierarchyProvider":  true,
 		},
 	}
 }

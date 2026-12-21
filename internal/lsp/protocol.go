@@ -46,6 +46,11 @@ type InitializeParams struct {
 		Window struct {
 			WorkDoneProgress bool `json:"workDoneProgress"`
 		} `json:"window"`
+		Workspace struct {
+			DidChangeWatchedFiles struct {
+				DynamicRegistration bool `json:"dynamicRegistration"`
+			} `json:"didChangeWatchedFiles"`
+		} `json:"workspace"`
 	} `json:"capabilities"`
 	InitializationOptions map[string]any `json:"initializationOptions"`
 }
@@ -310,4 +315,73 @@ type WorkspaceSymbolParams struct {
 
 type DocumentParams struct {
 	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+type SelectionRangeParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Positions    []Position             `json:"positions"`
+}
+
+type SelectionRange struct {
+	Range  Range           `json:"range"`
+	Parent *SelectionRange `json:"parent,omitempty"`
+}
+
+type SemanticTokensRangeParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Range        Range                  `json:"range"`
+}
+
+type SemanticTokensDeltaParams struct {
+	TextDocument     TextDocumentIdentifier `json:"textDocument"`
+	PreviousResultID string                 `json:"previousResultId"`
+}
+
+type SemanticTokensResult struct {
+	ResultID string   `json:"resultId,omitempty"`
+	Data     []uint32 `json:"data"`
+}
+
+type SemanticTokensEdit struct {
+	Start       int      `json:"start"`
+	DeleteCount int      `json:"deleteCount"`
+	Data        []uint32 `json:"data,omitempty"`
+}
+
+type SemanticTokensDelta struct {
+	ResultID string               `json:"resultId,omitempty"`
+	Edits    []SemanticTokensEdit `json:"edits"`
+}
+
+// HierarchyItem is both a CallHierarchyItem and a TypeHierarchyItem.
+type HierarchyItem struct {
+	Name           string        `json:"name"`
+	Kind           int           `json:"kind"`
+	Detail         string        `json:"detail,omitempty"`
+	URI            string        `json:"uri"`
+	Range          Range         `json:"range"`
+	SelectionRange Range         `json:"selectionRange"`
+	Data           *HierarchyRef `json:"data,omitempty"`
+}
+
+// HierarchyRef locates the declaration of a hierarchy item: the file and the byte offset of its
+// name (or of its start when it has no name token).
+type HierarchyRef struct {
+	URI    string `json:"uri"`
+	Offset int    `json:"offset"`
+	Kind   int    `json:"declKind"`
+}
+
+type HierarchyItemParams struct {
+	Item HierarchyItem `json:"item"`
+}
+
+type CallHierarchyIncomingCall struct {
+	From       HierarchyItem `json:"from"`
+	FromRanges []Range       `json:"fromRanges"`
+}
+
+type CallHierarchyOutgoingCall struct {
+	To         HierarchyItem `json:"to"`
+	FromRanges []Range       `json:"fromRanges"`
 }

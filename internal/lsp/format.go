@@ -64,11 +64,6 @@ func Format(src string, indentUnit string, fromLine, toLine int) string {
 		}
 	}
 
-	// bracket depth at the start of each line, counted by distinct opening lines
-	type open struct{ line int }
-	var stack []open
-	depthAt := make([]int, len(lines))
-	leadClose := make([]int, len(lines))
 	codeToks := make([][]kotlin.Token, len(lines))
 	for _, t := range f.Tokens {
 		if t.Kind == kotlin.Newline || t.IsComment() {
@@ -77,60 +72,15 @@ func Format(src string, indentUnit string, fromLine, toLine int) string {
 		l := lineOf(t.Start)
 		codeToks[l] = append(codeToks[l], t)
 	}
-	distinct := func() int {
-		n := 0
-		last := -1
-		for _, o := range stack {
-			if o.line != last {
-				n++
-				last = o.line
-			}
-		}
-		return n
-	}
-	for l := range lines {
-		// leading closers reduce this line's indent
-		lc := 0
-		for _, t := range codeToks[l] {
-			if t.Kind == kotlin.RBrace || t.Kind == kotlin.RParen || t.Kind == kotlin.RBracket || t.Kind == kotlin.TemplateEnd {
-				lc++
-				continue
-			}
-			break
-		}
-		leadClose[l] = lc
-		tmp := stack
-		if lc > len(tmp) {
-			lc = len(tmp)
-		}
-		stack = stack[:len(stack)-lc]
-		depthAt[l] = distinct()
-		stack = tmp
-		for _, t := range codeToks[l] {
-			switch t.Kind {
-			case kotlin.LBrace, kotlin.LParen, kotlin.LBracket, kotlin.TemplateStart:
-				stack = append(stack, open{l})
-			case kotlin.RBrace, kotlin.RParen, kotlin.RBracket, kotlin.TemplateEnd:
-				if len(stack) > 0 {
-					stack = stack[:len(stack)-1]
-				}
-			}
-		}
-	}
+	lvl := computeLevels(codeToks)
 
 	var b strings.Builder
 	blank := 0
-	var prevCode kotlin.Token
-	prevCodeLine := -1
 	for i, l := range lines {
 		inRange := i >= fromLine && i <= toLine
 		text := l.text
 		if info[i].verbatim || !inRange {
 			b.WriteString(text + l.eol)
-			if len(codeToks[i]) > 0 {
-				prevCode = codeToks[i][len(codeToks[i])-1]
-				prevCodeLine = i
-			}
 			blank = 0
 			continue
 		}
@@ -149,7 +99,7 @@ func Format(src string, indentUnit string, fromLine, toLine int) string {
 			// continuation of a block comment: align `*` with the comment opener
 			base := leadingWS(lines[cs].text)
 			if cs >= fromLine && cs <= toLine {
-				base = strings.Repeat(indentUnit, depthAt[cs]+contIndent(codeToks, cs, prevCodeAt(codeToks, cs)))
+				base = strings.Repeat(indentUnit, lvl[cs])
 			}
 			if strings.HasPrefix(trimmed, "*") {
 				indent = base + " "
@@ -157,20 +107,9 @@ func Format(src string, indentUnit string, fromLine, toLine int) string {
 				indent = leadingWS(text)
 			}
 		} else {
-			level := depthAt[i]
-			if len(codeToks[i]) > 0 && prevCodeLine >= 0 {
-				first := codeToks[i][0]
-				if isContinuation(first, prevCode) && leadClose[i] == 0 {
-					level++
-				}
-			}
-			indent = strings.Repeat(indentUnit, level)
+			indent = strings.Repeat(indentUnit, lvl[i])
 		}
 		b.WriteString(indent + strings.TrimRight(trimmed, " \t") + l.eol)
-		if len(codeToks[i]) > 0 {
-			prevCode = codeToks[i][len(codeToks[i])-1]
-			prevCodeLine = i
-		}
 	}
 	out := b.String()
 	if toLine >= len(lines)-1 {
@@ -182,24 +121,207 @@ func Format(src string, indentUnit string, fromLine, toLine int) string {
 	return out
 }
 
-func prevCodeAt(codeToks [][]kotlin.Token, line int) kotlin.Token {
-	for l := line - 1; l >= 0; l-- {
-		if n := len(codeToks[l]); n > 0 {
-			return codeToks[l][n-1]
+// computeLevels returns the indent level of every line. A line inside brackets is indented one
+// level more than the line holding the innermost open bracket (so the continuation indent of
+// that line carries over); a line starting with closers aligns with the line of the bracket it
+// closes. Continuation lines (operator-led, or after a line ending in an operator) get one more
+// level, except directly inside a `(`/`[` whose line goes on after it, where the bracket's own
+// level already sets them apart. Property accessors (`get()`, `private set`) are indented below
+// their property.
+func computeLevels(codeToks [][]kotlin.Token) []int {
+	type open struct {
+		line  int
+		base  int  // the level of the line holding the bracket (its contents go one deeper)
+		brace bool // `{` rather than `(` / `[` / `${`
+		last  bool // the bracket ends its line
+	}
+	lvl := make([]int, len(codeToks))
+	exprLvl := make([]int, len(codeToks))
+	accessor := make([]bool, len(codeToks))
+	var stack []open
+	var prevCode kotlin.Token
+	prevCodeLine := -1
+	closedTo := -1 // for a line starting with closers: the line of the outermost bracket closed
+	for l, toks := range codeToks {
+		lc := 0
+		for _, t := range toks {
+			if t.Kind == kotlin.RBrace || t.Kind == kotlin.RParen || t.Kind == kotlin.RBracket || t.Kind == kotlin.TemplateEnd {
+				lc++
+				continue
+			}
+			break
+		}
+		n := min(lc, len(stack))
+		inner := stack[:len(stack)-n]
+		level := 0
+		if len(inner) > 0 {
+			level = inner[len(inner)-1].base + 1
+		}
+		expr := level // the level continuation lines of this line's expression relate to
+		switch {
+		case len(toks) == 0:
+		case n > 0:
+			level = stack[len(stack)-n].base
+			expr = exprLvl[stack[len(stack)-n].line] // `}.onSuccess {` continues that expression
+		case isAccessorLine(toks) && prevCodeLine >= 0:
+			accessor[l] = true
+			p := prevCodeLine
+			if closedTo >= 0 && len(codeToks[p]) > 0 && isCloser(codeToks[p][0]) {
+				p = closedTo // `}` ending a getter body
+			}
+			if accessor[p] {
+				level = lvl[p]
+			} else if hasPropertyKeyword(codeToks[p]) {
+				level = lvl[p] + 1
+			}
+			expr = level
+		case prevCodeLine >= 0 && toks[0].Is("else") && codeToks[prevCodeLine][0].Is("if"):
+			// `if (c) a` / `else b`: the else lines up with its if
+			level, expr = lvl[prevCodeLine], exprLvl[prevCodeLine]
+		case prevCodeLine >= 0 && !isHeaderLine(codeToks[prevCodeLine]) && isContinuation(toks, prevCode):
+			top := open{line: -1}
+			if len(inner) > 0 {
+				top = inner[len(inner)-1]
+			}
+			arrowOrAssign := prevCode.Kind == kotlin.Op && (prevCode.Text == "=" || prevCode.Text == "->")
+			switch {
+			case top.line == prevCodeLine && top.brace && prevCode.Kind == kotlin.Op && prevCode.Text == "->":
+				// `{ x ->`: the lambda body, already indented by the brace
+			case top.line >= 0 && !top.brace && !top.last:
+				// `foo(a,` … `.b()`: the bracket's indent already marks the continuation
+				expr = level - 1
+			case arrowOrAssign:
+				// `fun f() =` / `cond ->` then the expression on the next line: it starts here
+				level = exprLvl[prevCodeLine] + 1
+				expr = level
+			default:
+				// `.b()`, `?: c`, `a +` … : one level below where the expression started
+				expr = exprLvl[prevCodeLine]
+				level = expr + 1
+			}
+		}
+		lvl[l], exprLvl[l] = level, expr
+		// `class A :` / `Base() {`: the body belongs to the declaration, not to the wrapped
+		// supertype (or return type) line
+		bodyBase := level
+		if len(toks) > 0 && prevCodeLine >= 0 && level > 0 && (toks[0].Kind == kotlin.Op && toks[0].Text == ":" ||
+			prevCode.Kind == kotlin.Op && prevCode.Text == ":") && n == 0 && isContinuation(toks, prevCode) {
+			bodyBase = level - 1
+		}
+		if len(toks) > 0 && n > 0 {
+			closedTo = stack[len(stack)-n].line
+		} else if len(toks) > 0 {
+			closedTo = -1
+		}
+		// brackets of earlier lines that this line closes: what it opens afterwards, and the
+		// expression it continues, belong to the line of the outermost of them
+		// (`fun f(a,` / `b) {`, `combine(` / `x) { … }` / `.filter { … }`)
+		startLen, minLen := len(stack), len(stack)
+		var outer open
+		for k, t := range toks {
+			switch t.Kind {
+			case kotlin.LBrace, kotlin.LParen, kotlin.LBracket, kotlin.TemplateStart:
+				base := level
+				if t.Kind == kotlin.LBrace {
+					base = bodyBase
+				}
+				if minLen < startLen {
+					base = outer.base
+				}
+				stack = append(stack, open{line: l, base: base, brace: t.Kind == kotlin.LBrace, last: k == len(toks)-1})
+			case kotlin.RBrace, kotlin.RParen, kotlin.RBracket, kotlin.TemplateEnd:
+				if len(stack) > 0 {
+					if len(stack)-1 < minLen {
+						minLen = len(stack) - 1
+						outer = stack[minLen]
+					}
+					stack = stack[:len(stack)-1]
+				}
+			}
+		}
+		if minLen < startLen {
+			exprLvl[l] = exprLvl[outer.line]
+		}
+		if len(toks) > 0 {
+			prevCode = toks[len(toks)-1]
+			prevCodeLine = l
 		}
 	}
-	return kotlin.Token{}
+	// a comment line goes with the code that follows it (`fun f() =` / `// why` / `expr`),
+	// unless that code closes the block
+	next := -1
+	for l := len(codeToks) - 1; l >= 0; l-- {
+		if len(codeToks[l]) > 0 {
+			next = l
+			continue
+		}
+		if next >= 0 && !isCloser(codeToks[next][0]) {
+			lvl[l] = lvl[next]
+		}
+	}
+	return lvl
 }
 
-func contIndent(codeToks [][]kotlin.Token, line int, prev kotlin.Token) int {
-	if len(codeToks[line]) > 0 && isContinuation(codeToks[line][0], prev) {
-		return 1
+// isHeaderLine reports whether toks are a `package` or `import` line (`import a.*` ends in `*`,
+// which is no operator).
+func isHeaderLine(toks []kotlin.Token) bool {
+	return len(toks) > 0 && (toks[0].Is("import") || toks[0].Is("package"))
+}
+
+func isCloser(t kotlin.Token) bool {
+	return t.Kind == kotlin.RBrace || t.Kind == kotlin.RParen || t.Kind == kotlin.RBracket || t.Kind == kotlin.TemplateEnd
+}
+
+var accessorMods = map[string]bool{"private": true, "protected": true, "internal": true, "public": true,
+	"override": true, "open": true, "final": true, "inline": true, "external": true}
+
+// isAccessorLine reports whether a line starts a property accessor: `get() = …`, `set(v) {`,
+// `private set`.
+func isAccessorLine(toks []kotlin.Token) bool {
+	k := 0
+	for k < len(toks) && accessorMods[toks[k].Text] {
+		k++
 	}
-	return 0
+	if k >= len(toks) || toks[k].Text != "get" && toks[k].Text != "set" {
+		return false
+	}
+	if k+1 == len(toks) {
+		return true
+	}
+	switch toks[k+1].Kind {
+	case kotlin.LParen, kotlin.LBrace:
+		return true
+	}
+	return toks[k+1].Kind == kotlin.Op && (toks[k+1].Text == "=" || toks[k+1].Text == ":")
+}
+
+func hasPropertyKeyword(toks []kotlin.Token) bool {
+	for _, t := range toks {
+		if t.Kind == kotlin.Keyword && (t.Text == "val" || t.Text == "var") {
+			return true
+		}
+	}
+	return false
 }
 
 // isContinuation reports whether a line starting with first continues the previous line.
-func isContinuation(first, prev kotlin.Token) bool {
+func isContinuation(toks []kotlin.Token, prev kotlin.Token) bool {
+	first := toks[0]
+	if first.Kind == kotlin.Op && (first.Text == "*" || first.Text == "-" || first.Text == "+") &&
+		(prev.Kind == kotlin.Op && prev.Text == "," || prev.Kind == kotlin.LParen || prev.Kind == kotlin.LBracket) {
+		return false // `*args` spread or a unary sign starting an argument
+	}
+	if prev.Kind == kotlin.Ident && infixWords[prev.Text] {
+		return true // `a or` / `b`
+	}
+	if first.Kind == kotlin.Keyword && (first.Text == "is" || first.Text == "in") || first.Kind == kotlin.Op && (first.Text == "!is" || first.Text == "!in") {
+		// `is Foo ->` starts a when branch; only an operand without an arrow continues
+		for _, t := range toks {
+			if t.Kind == kotlin.Op && t.Text == "->" {
+				return false
+			}
+		}
+	}
 	if first.Kind == kotlin.Op {
 		switch first.Text {
 		case ".", "?.", "?:", "&&", "||", "+", "-", "*", "/", "%", "::", "..", "..<", ":", "=", "->":
@@ -215,14 +337,19 @@ func isContinuation(first, prev kotlin.Token) bool {
 	if prev.Kind == kotlin.Op {
 		switch prev.Text {
 		case "=", "+", "-", "*", "/", "%", "&&", "||", "?:", ".", "?.", "->", ":", "+=", "-=", "==", "!=", "<", ">", "<=", ">=":
-			if prev.Text == "->" || prev.Text == ">" || prev.Text == "<" {
-				return false // when-branch arrows and generics
+			if prev.Text == ">" || prev.Text == "<" {
+				return false // generics
 			}
 			return true
 		}
 	}
 	return false
 }
+
+// infixWords are standard infix functions that are unlikely variable names (not `to`, `step`); a
+// line ending in one continues on the next.
+var infixWords = map[string]bool{"or": true, "and": true, "xor": true, "shl": true, "shr": true, "ushr": true,
+	"until": true, "downTo": true}
 
 type line struct{ text, eol string }
 

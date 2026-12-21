@@ -21,7 +21,7 @@ It is not a compiler. Its diagnostics are designed so that a reported error is a
 | `when` guard conditions: `is Circle if r > 0 ->` | 2.2 |
 | Multi-dollar interpolation: `$$"""{"x": "$${value}", "price": "$10"}"""` | 2.2 |
 | Non-local `break`/`continue` inside lambdas | 2.2 |
-| Explicit backing fields: `val city: StateFlow<String>` + `field = MutableStateFlow("")` | 2.3 |
+| Explicit backing fields: `val city: StateFlow<String>` + `field = MutableStateFlow("")` (in the declaring file the property has the field's type: `city.value = x`, `city.update { }`) | 2.3 |
 | Nested type aliases | 2.3 |
 | `data object`, `..<` (rangeUntil), `enum.entries` | 1.9 |
 | Definitely non-nullable types `T & Any`, `value class`, `fun interface`, `sealed interface` | 1.7+ |
@@ -41,7 +41,7 @@ Every diagnostic has a `source` of `kotlin` and a stable `code`.
 | `REDECLARATION` | error | `Redeclaration: class Foo` (also `Conflicting declarations: ...` for properties) |
 | `REDECLARATION` (functions) | error | `Conflicting overloads: fun f(x: Int)` |
 | `VAL_REASSIGNMENT` | error | `'val' cannot be reassigned.` |
-| `UNUSED_VARIABLE` | warning (tagged "unnecessary") | `Variable 'x' is never used` |
+| `UNUSED_VARIABLE` | warning (tagged "unnecessary") | `Variable 'x' is never used` (not reported under `@Suppress("UNUSED_VARIABLE")` or `@Suppress("unused")` on the variable, an enclosing declaration or the file) |
 | `UNRESOLVED_REFERENCE` | error | `Unresolved reference 'foo'.` |
 | `NAMED_PARAMETER_NOT_FOUND` | error | `Cannot find a parameter with this name: foo` |
 | `TOO_MANY_ARGUMENTS` | error | `Too many arguments for 'fun f(a: Int)'` |
@@ -69,14 +69,43 @@ library stubs.
   annotations. Trigger characters: `.` `:` `@` `$`.
 - **Go to definition / declaration / type definition / implementation**
 - **Find references**, **document highlight**, **rename** (including `$x` -> `${newName}` in string
-  templates)
+  templates). Rename refuses (with an error naming the first such place) when some use of the name
+  could not be resolved, for example a member access on a receiver whose type is not inferred:
+  renaming only the resolved uses would silently break the others. Find references lists only the
+  uses it could resolve.
 - **Signature help** (overloads, active parameter; triggered by `(` and `,`)
+- **Call hierarchy** (`textDocument/prepareCallHierarchy`, incoming / outgoing calls) for functions
+  and classes. Incoming calls are the resolved references grouped by the function, constructor,
+  `init` block, property or class they occur in; a class's incoming calls are its instantiations
+  (`Foo(...)`, `::Foo`), not type uses. Outgoing calls are the calls (and `::f` references) in the
+  body, except those inside nested local functions and classes, which are listed under those. Like
+  find references, a call whose receiver type is not inferred is not listed.
+- **Type hierarchy** (`textDocument/prepareTypeHierarchy`, supertypes / subtypes). Supertype entries
+  are resolved from the declaring file (a qualified `a.b.Base` must match by qualified name); a
+  project class counts as a subtype only when its supertype entry resolves to the item, so a
+  same-named class in another package is not mixed in. Bundled builtins (`Any`, `Comparable`, ...)
+  have no source location and are not listed.
+- **Selection range** (expand / shrink selection): the word, the postfix call chain up to it and then
+  the whole chain (`a.b.c(x).d`), string contents and the literal, the statement, each bracket's
+  contents and the bracket pair, the declaration's signature and body, the declaration (with its
+  KDoc), up to the file. Purely syntactic, so it works on broken code.
 - **Document / workspace symbols**, **folding ranges**
-- **Semantic tokens**, **inlay hints** (inferred types)
-- **Formatting** (document and range; raw string contents are left alone)
+- **Semantic tokens**: `full`, `full/delta` (one edit replacing the changed middle of the previous
+  result) and `range` (only the visible lines are resolved, which keeps big files fast)
+- **Inlay hints** (inferred types)
+- **Formatting** (document and range; raw string contents are left alone). The indentation follows
+  the Kotlin coding conventions: one level per bracket, continuation lines one level below where
+  their expression started, property accessors (`get()`, `private set`) below their property,
+  comment lines with the code that follows them.
 - **Code actions**: remove unused import, `val` -> `var`, `Import 'pkg.Name'`, organize imports,
-  rename to `_`
+  remove an unused variable (`val x = f()` becomes `f()`, keeping the initializer's side effects;
+  `val _ = …` is not offered because a local `_` needs a recent Kotlin)
 - Incremental document sync (UTF-16 positions); `.kt` and `.kts` files
+- **Watched files**: clients that support dynamic registration are asked to watch `**/*.kt` and
+  `**/*.kts` (and deletions of folders), so external changes (`git checkout`, generated sources,
+  another editor) update the index. Created and changed files are (re)loaded unless they lie in a
+  directory the initial scan skips (`build/` except `build/generated`, hidden directories, ...);
+  a deleted folder drops every file under it. Open documents always keep the editor's text.
 
 ## Install and build
 
@@ -94,7 +123,7 @@ Put the resulting `kotlin-lsp` binary on your `PATH`. Run the tests with `go tes
 ```sh
 kotlin-lsp                  # speak LSP over stdio (what editors run)
 kotlin-lsp check src/ F.kt  # print diagnostics for files/directories (for CI)
-kotlin-lsp fmt File.kt      # format files in place
+kotlin-lsp fmt File.kt      # format files in place (--indent N / --tabs; honours .editorconfig)
 kotlin-lsp deps [DIR]       # resolve and download the Gradle project's libraries
 kotlin-lsp --version        # print version and Kotlin language level
 kotlin-lsp --log /tmp/kls.log   # server mode: write logs to a file (default: stderr)
@@ -121,6 +150,12 @@ or `hint`).
   them into the cache if needed, with progress on stderr), so the library-dependent diagnostics
   (`UNRESOLVED_REFERENCE`, call checks, `UNSAFE_CALL`) are active. In CI, run `kotlin-lsp deps`
   once (and cache the cache directory, see below) so that `check` does not download anything.
+- Inside a Gradle project the whole project is indexed (other modules and source sets,
+  `build/generated/**`) whatever paths are named, and only the named files and directories are
+  reported: `check app/src/main` gives the same diagnostics for those files as `check .`.
+- If the first path is not inside a Gradle project, `check` says so on stderr (the
+  library-dependent checks are then off) and lists the Gradle projects found up to three levels
+  below it, e.g. `apps/android`.
 
 ```sh
 kotlin-lsp deps . && kotlin-lsp check .
@@ -128,8 +163,11 @@ kotlin-lsp deps . && kotlin-lsp check .
 
 ### `fmt`
 
-`kotlin-lsp fmt File.kt...` rewrites files in place with 4-space indentation. Exit code `2` on I/O
-errors.
+`kotlin-lsp fmt [--indent N | --tabs] File.kt...` rewrites files in place. The indentation unit is
+`--indent N` (N spaces) or `--tabs` when given, otherwise what the files' `.editorconfig` says
+(`indent_style`, `indent_size`, `tab_width`, in the sections matching the file, up to a
+`root = true` file), otherwise 4 spaces. The editor's `textDocument/formatting` request uses the
+`FormattingOptions` the editor sends. Exit code `2` on I/O errors or a bad option.
 
 ### `deps`
 
@@ -188,6 +226,51 @@ and its KDoc/Javadoc is indexed.
 
 Until the libraries are loaded, the library-dependent checks are off; the editing features work on
 workspace sources and the bundled standard library stubs.
+
+A repository that cannot be reached at all (the host name does not resolve, the connection is
+refused, or the connection keeps failing through every retry; e.g. the retired
+`maven.pkg.jetbrains.space`) is skipped for the rest of the resolution after its first failure, and
+the other repositories are still asked. A file is only recorded as "not published" when some
+repository answered; when none did (offline) nothing is recorded, so the next online run downloads it.
+
+## Kotlin Multiplatform (KMP)
+
+A module is treated as multiplatform when its build script applies the multiplatform plugin
+(`kotlin("multiplatform")`, `org.jetbrains.kotlin.multiplatform`, `alias(libs.plugins.kotlinMultiplatform)`,
+...) or has `src/commonMain`. Its code lives in `src/<set>/kotlin` (`commonMain`, `androidMain`,
+`iosMain`, `jvmMain`, `desktopMain`, `jsMain`, `wasmJsMain`, `nativeMain`, `appleMain`, the
+per-target sets such as `iosArm64Main`, and the matching `*Test` sets).
+
+- **Source set visibility.** The source set graph comes from Kotlin's default hierarchy template, the
+  targets declared in the build script (`androidTarget()`, `jvm("desktop")`, `iosArm64()`, `js { }`,
+  ...), custom sets with `dependsOn` (`val mobileMain by creating { dependsOn(commonMain.get()) }`,
+  `iosMain.get().dependsOn(x)`, `getByName("x") { dependsOn(...) }`,
+  `configure(listOf(iosMain, jvmMain)) { get().dependsOn(x) }`) and `applyHierarchyTemplate { group("x") { withJvm() } }`.
+  Code in a set sees its own declarations and those of the sets it depends on (transitively); a test
+  set also sees its main set and the test sets of those dependencies. So `commonMain` never resolves
+  to `androidMain` code: go to definition, hover, completion and auto-import only offer what the set
+  can see, and a name declared only in another platform's set is reported as unresolved. Across
+  modules, sets match by name (`commonMain` sees a dependency's `commonMain`; Android code may also
+  use a dependency's JVM variant). A non-KMP module (an Android app's `src/main`) sees the sets that
+  are compiled for Android or the JVM.
+- **expect / actual.** A use in `commonMain` resolves to the `expect` declaration; in a platform set,
+  where both are visible, to that set's `actual`. Go to definition on the name of an `expect`
+  declaration lists its `actual`s, and on an `actual` goes back to the `expect`;
+  `textDocument/implementation` on an `expect` (or a use of it) lists the actuals. Hover shows the
+  source set and the role (`expect` · actual: androidMain, iosMain). Missing actuals are not reported.
+- **Platform APIs.** In a set that is compiled for a non-JVM target too (`commonMain` of a module
+  with iOS or JS targets, `iosMain`, ...), `java.*`, `javax.*` and `android.*` are not visible: an
+  import of them is reported as unresolved, and they are not offered for completion or auto-import.
+  In `androidMain`/`jvmMain` (and sets shared only by JVM targets) they resolve as usual.
+- **Libraries.** The server indexes the JVM/Android variants of the dependencies. They describe the
+  API of the JVM-based sets, and `commonMain`'s API is a subset of them. For a set compiled only for
+  other platforms (`iosMain`, `jsMain`, `wasmJsMain`, `nativeMain`, ...) they are not that set's API
+  (`platform.UIKit`, `kotlinx.cinterop`, iOS-only members of common classes), so the
+  library-dependent checks (unresolved references, calls, unsafe calls, opt-in, delegates) are not
+  run there; syntax, imports, redeclarations, `val` reassignment and unused variables still are.
+- **When unsure, permissive.** A set whose dependencies the server cannot work out (an unusual
+  build script, a convention plugin) sees everything and is visible from everywhere, and its
+  libraries are not trusted; a module whose targets are unknown keeps the java.* API visible.
 
 ## Cache
 
@@ -326,8 +409,15 @@ Reported only when:
 - no extension of that name could apply: any extension whose receiver is the type, a supertype, a
   type parameter or `Any` (or one that is not understood) silences the report, and so does any
   member extension of that name (it may depend on implicit receivers)
-- if the value was checked with `is`/`as`/`as?`/`assertIs<T>` earlier in the same declaration, the
-  member must be absent from those smart-cast types too (and those types must be known)
+- if the value was checked with `is`/`!is`/`as`/`as?`/`assertIs<T>` earlier in the same declaration
+  (`if (x !is T) return` smart-casts what follows), the member must be absent from those smart-cast
+  types too (and those types must be known)
+- a type is looked up the way the file that wrote it sees it: a member's declared type (`List<Payout>`
+  in another file, type arguments included) by that file's package and imports, a qualified type
+  (`Step.Waiting`, `okhttp3.Request.Builder`) segment by segment, and a nested class is not taken
+  for a top-level class of the same name outside its outer class unless imported
+- static members of Java classes include those inherited from superclasses and implemented
+  interfaces (`FrameLayout.LayoutParams.WRAP_CONTENT`, `DatePickerDialog.BUTTON_POSITIVE`)
 - neither the name nor the receiver type looks generated (see above)
 
 ### Calls (`NAMED_PARAMETER_NOT_FOUND`, `TOO_MANY_ARGUMENTS`, `NO_VALUE_FOR_PARAMETER`)
@@ -379,6 +469,10 @@ or a `for` variable. The initializer of a `val` must itself be certainly nullabl
   `x.isNullOrEmpty()`/`isNullOrBlank()`, or `when (x)`. It does not track control flow, so
   `if (x == null) return` followed by uses is (correctly) silent, but so is an unrelated earlier
   comparison of the same name.
+- a control-flow pass refines this: `when (x?.p) { "k" -> x.q }` (a non-null constant branch, or any
+  branch after `null ->`) and `if (x?.p == "k")` smart-cast `x`; a branch compared with a
+  non-literal constant (`Intent.ACTION_VIEW ->`) is treated as unknown (silent); after
+  `val v = x?.…`, uses of `x` are silent (Kotlin 2 carries `v != null` back to `x`)
 - the file's imports must resolve (same gate as above), and the libraries must be indexed because
   nullability of library functions comes from them
 

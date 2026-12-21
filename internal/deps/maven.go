@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -30,9 +31,53 @@ type Fetcher struct {
 
 	mu      sync.Mutex
 	repoFor map[string]string // "g:a:v" -> repository that has it
+	dead    map[string]bool   // repositories that cannot be reached (unknown host, refused, ...)
+	online  bool              // some repository answered with an HTTP response
 }
 
 var errNotFound = errors.New("not found")
+
+// errUnreachable marks a failure that retrying will not fix soon: the host name does not
+// resolve or the connection is refused.
+type errUnreachable struct{ err error }
+
+func (e errUnreachable) Error() string { return e.err.Error() }
+func (e errUnreachable) Unwrap() error { return e.err }
+
+// unreachable reports whether err means the server cannot be reached at all (as opposed to a
+// timeout or a reset, which may be transient).
+func unreachable(err error) bool {
+	var dns *net.DNSError
+	if errors.As(err, &dns) && dns.IsNotFound {
+		return true
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" && !op.Timeout() {
+		return strings.Contains(op.Err.Error(), "refused")
+	}
+	return false
+}
+
+func (f *Fetcher) isDead(repo string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dead[repo]
+}
+
+// markDead stops further requests to repo for the rest of this Fetcher's life. A repository
+// that no longer exists (e.g. a decommissioned host) would otherwise cost a failed lookup plus
+// retries for every single artifact.
+func (f *Fetcher) markDead(repo string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dead == nil {
+		f.dead = map[string]bool{}
+	}
+	if !f.dead[repo] {
+		f.dead[repo] = true
+		f.logf("repository %s is not reachable (%v); skipping it", repo, err)
+	}
+}
 
 func (f *Fetcher) logf(format string, args ...any) {
 	if f.Log != nil {
@@ -86,11 +131,17 @@ func (f *Fetcher) Get(c Coord, file string) (string, error) {
 		repos = append([]string{preferred}, repos...)
 	}
 	tried := map[string]bool{}
+	var netErr error // a transient failure: the file may exist, so it is not marked missing
+	skipped := false // a repository was skipped because it cannot be reached
 	for _, repo := range repos {
 		if tried[repo] {
 			continue
 		}
 		tried[repo] = true
+		if f.isDead(repo) {
+			skipped = true
+			continue
+		}
 		err := f.download(repo+rel, local)
 		if err == nil {
 			f.mu.Lock()
@@ -98,8 +149,34 @@ func (f *Fetcher) Get(c Coord, file string) (string, error) {
 			f.mu.Unlock()
 			return local, nil
 		}
-		if err != errNotFound {
-			return "", err // network trouble: do not mark as missing
+		if err == errNotFound {
+			continue
+		}
+		// network trouble: try the other repositories, but do not mark the file as missing
+		var u errUnreachable
+		if errors.As(err, &u) {
+			f.markDead(repo, err)
+			skipped = true
+			continue
+		}
+		if ne := net.Error(nil); errors.As(err, &ne) {
+			// the connection kept failing through all retries: do not stall every other artifact
+			f.markDead(repo, err)
+		}
+		if netErr == nil {
+			netErr = err
+		}
+	}
+	if netErr != nil {
+		return "", netErr
+	}
+	if skipped {
+		f.mu.Lock()
+		online := f.online
+		f.mu.Unlock()
+		if !online {
+			// no repository answered at all: probably offline, so nothing is known to be missing
+			return "", errors.New("no repository reachable")
 		}
 	}
 	os.MkdirAll(filepath.Dir(local), 0o755)
@@ -141,9 +218,15 @@ func (f *Fetcher) downloadOnce(url, dest string) (time.Duration, error) {
 	req.Header.Set("User-Agent", "kotlin-lsp (dependency resolver)")
 	resp, err := f.client().Do(req)
 	if err != nil {
+		if unreachable(err) {
+			return 0, errUnreachable{err}
+		}
 		return 2 * time.Second, err
 	}
 	defer resp.Body.Close()
+	f.mu.Lock()
+	f.online = true
+	f.mu.Unlock()
 	if resp.StatusCode == 404 || resp.StatusCode == 403 || resp.StatusCode == 410 {
 		return 0, errNotFound
 	}

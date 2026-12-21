@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/Azedevco/KotlineLSP/internal/analysis"
@@ -119,15 +120,45 @@ func (s *Server) semanticTokens(p DocumentParams) *SemanticTokens {
 	if f == nil {
 		return &SemanticTokens{Data: []uint32{}}
 	}
+	return &SemanticTokens{Data: s.semanticData(f, 0, len(f.Doc.Text))}
+}
+
+// semanticData encodes the tokens of f that overlap the byte range [lo, hi). Positions stay
+// relative to the start of the document, as the protocol requires for range requests too.
+func (s *Server) semanticData(f *analysis.File, lo, hi int) []uint32 {
+	toks := f.AST.Tokens
+	if len(toks) == 0 || lo >= hi {
+		return []uint32{}
+	}
 	r := s.ws.NewResolver()
 	enc := &tokenEncoder{doc: f}
-	toks := f.AST.Tokens
 	code := f.Code()
-	ci := 0 // index into code tokens
+	// start a few tokens early (on a line start) so that annotation/label state is right
+	first := sort.Search(len(toks), func(i int) bool { return toks[i].End > lo })
+	for first > 0 && toks[first-1].Kind != kotlin.Newline {
+		first--
+	}
+	if first > 0 {
+		first--
+	}
+	ci := sort.Search(len(code), func(i int) bool { return code[i].Start >= toks[first].Start }) // index into code tokens
 	annotation := false
-	for _, t := range toks {
+	for _, t := range toks[first:] {
+		if t.Start >= hi {
+			break
+		}
 		for ci < len(code) && code[ci].Start < t.Start {
 			ci++
+		}
+		if t.End <= lo {
+			// before the range: only keep the annotation state current
+			if t.Kind == kotlin.At && ci+1 < len(code) && code[ci+1].Start == t.End && code[ci+1].Kind == kotlin.Ident &&
+				!(ci > 0 && code[ci-1].End == t.Start && (code[ci-1].Kind == kotlin.Ident || code[ci-1].Kind == kotlin.Keyword)) {
+				annotation = true
+			} else if t.Kind == kotlin.Ident {
+				annotation = false
+			}
+			continue
 		}
 		switch t.Kind {
 		case kotlin.LineComment, kotlin.BlockComment, kotlin.ShebangComment:
@@ -203,7 +234,7 @@ func (s *Server) semanticTokens(p DocumentParams) *SemanticTokens {
 	if enc.data == nil {
 		enc.data = []uint32{}
 	}
-	return &SemanticTokens{Data: enc.data}
+	return enc.data
 }
 
 func inImportOrPackage(f *analysis.File, off int) bool {
@@ -307,4 +338,77 @@ func isContextualKeyword(code []kotlin.Token, i int) bool {
 		}
 	}
 	return false
+}
+
+// ---- range and delta requests ----
+
+func (s *Server) semanticTokensRange(p SemanticTokensRangeParams) *SemanticTokens {
+	f := s.file(p.TextDocument.URI)
+	if f == nil {
+		return &SemanticTokens{Data: []uint32{}}
+	}
+	return &SemanticTokens{Data: s.semanticData(f, f.Doc.Offset(p.Range.Start), f.Doc.Offset(p.Range.End))}
+}
+
+// semanticResult is the last full result sent for a document, kept so that the next request can
+// be answered with a delta.
+type semanticResult struct {
+	id   string
+	data []uint32
+}
+
+func (s *Server) semanticTokensFull(p DocumentParams) *SemanticTokensResult {
+	f := s.file(p.TextDocument.URI)
+	if f == nil {
+		return &SemanticTokensResult{Data: []uint32{}}
+	}
+	data := s.semanticData(f, 0, len(f.Doc.Text))
+	return &SemanticTokensResult{ResultID: s.rememberSemantic(f.URI, data), Data: data}
+}
+
+func (s *Server) rememberSemantic(uri string, data []uint32) string {
+	if s.semResults == nil {
+		s.semResults = map[string]semanticResult{}
+	}
+	s.semSeq++
+	id := itoa(s.semSeq)
+	s.semResults[uri] = semanticResult{id: id, data: data}
+	return id
+}
+
+// semanticTokensDelta answers with the edit turning the previous result into the current one
+// (one replacement of the differing middle part), or with a full result when the previous one is
+// unknown.
+func (s *Server) semanticTokensDelta(p SemanticTokensDeltaParams) any {
+	f := s.file(p.TextDocument.URI)
+	if f == nil {
+		return &SemanticTokensResult{Data: []uint32{}}
+	}
+	prev, ok := s.semResults[f.URI]
+	data := s.semanticData(f, 0, len(f.Doc.Text))
+	id := s.rememberSemantic(f.URI, data)
+	if !ok || prev.id != p.PreviousResultID {
+		return &SemanticTokensResult{ResultID: id, Data: data}
+	}
+	return &SemanticTokensDelta{ResultID: id, Edits: semanticEdits(prev.data, data)}
+}
+
+func semanticEdits(old, cur []uint32) []SemanticTokensEdit {
+	pre := 0
+	for pre < len(old) && pre < len(cur) && old[pre] == cur[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(old)-pre && suf < len(cur)-pre && old[len(old)-1-suf] == cur[len(cur)-1-suf] {
+		suf++
+	}
+	if pre == len(old) && pre == len(cur) {
+		return []SemanticTokensEdit{}
+	}
+	ins := cur[pre : len(cur)-suf]
+	e := SemanticTokensEdit{Start: pre, DeleteCount: len(old) - suf - pre}
+	if len(ins) > 0 {
+		e.Data = append([]uint32{}, ins...)
+	}
+	return []SemanticTokensEdit{e}
 }

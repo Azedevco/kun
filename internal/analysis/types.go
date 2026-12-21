@@ -15,6 +15,46 @@ type Type struct {
 	Star     bool   // `*` projection
 	Var      string // use-site variance of a type argument as written: "in", "out" or ""
 	Func     *FuncType
+	// Origin is the file the type was written in: its names mean what that file's imports and
+	// package make them mean, not what they mean where the value is used. nil when unknown.
+	Origin *File
+}
+
+// WithOrigin records f as the file t (and its unset parts) was written in.
+func (t Type) WithOrigin(f *File) Type {
+	if f == nil || t.Origin != nil {
+		return t
+	}
+	t.Origin = f
+	if len(t.Args) > 0 {
+		args := make([]Type, len(t.Args))
+		for i, a := range t.Args {
+			args[i] = a.WithOrigin(f)
+		}
+		t.Args = args
+	}
+	if t.Func != nil {
+		fn := *t.Func
+		if fn.Recv != nil {
+			rc := fn.Recv.WithOrigin(f)
+			fn.Recv = &rc
+		}
+		ps := make([]Type, len(fn.Params))
+		for i, p := range fn.Params {
+			ps[i] = p.WithOrigin(f)
+		}
+		fn.Params, fn.Ret = ps, fn.Ret.WithOrigin(f)
+		t.Func = &fn
+	}
+	return t
+}
+
+// QualName is the class name as written, with its qualifier (`Map.Entry`, `a.b.C`).
+func (t Type) QualName() string {
+	if t.Qual != "" {
+		return t.Qual + "." + t.Name
+	}
+	return t.Name
 }
 
 // FuncType is a function type `Recv.(Params) -> Ret`.

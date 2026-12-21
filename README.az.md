@@ -21,7 +21,7 @@ Bu, kompilyator deyil. Diaqnostikalar elə qurulub ki, bildirilən xəta həqiqi
 | `when` guard şərtləri: `is Circle if r > 0 ->` | 2.2 |
 | Multi-dollar interpolasiya: `$$"""{"x": "$${value}", "price": "$10"}"""` | 2.2 |
 | Non-local `break`/`continue` lambda daxilində | 2.2 |
-| Explicit backing fields: `val city: StateFlow<String>` + `field = MutableStateFlow("")` | 2.3 |
+| Explicit backing fields: `val city: StateFlow<String>` + `field = MutableStateFlow("")` (elan olunduğu faylda property field-in tipindədir: `city.value = x`, `city.update { }`) | 2.3 |
 | Nested type alias-lar | 2.3 |
 | `data object`, `..<` (rangeUntil), `enum.entries` | 1.9 |
 | Definitely non-nullable tiplər `T & Any`, `value class`, `fun interface`, `sealed interface` | 1.7+ |
@@ -41,7 +41,7 @@ Hər diaqnostikanın `source` sahəsi `kotlin`, sabit `code` sahəsi isə aşağ
 | `REDECLARATION` | error | `Redeclaration: class Foo` (property-lər üçün `Conflicting declarations: ...`) |
 | `REDECLARATION` (funksiyalar) | error | `Conflicting overloads: fun f(x: Int)` |
 | `VAL_REASSIGNMENT` | error | `'val' cannot be reassigned.` |
-| `UNUSED_VARIABLE` | warning ("unnecessary" teqi) | `Variable 'x' is never used` |
+| `UNUSED_VARIABLE` | warning ("unnecessary" teqi) | `Variable 'x' is never used` (dəyişənin, onu əhatə edən elanın və ya faylın üzərində `@Suppress("UNUSED_VARIABLE")` / `@Suppress("unused")` varsa bildirilmir) |
 | `UNRESOLVED_REFERENCE` | error | `Unresolved reference 'foo'.` |
 | `NAMED_PARAMETER_NOT_FOUND` | error | `Cannot find a parameter with this name: foo` |
 | `TOO_MANY_ARGUMENTS` | error | `Too many arguments for 'fun f(a: Int)'` |
@@ -67,14 +67,44 @@ istifadəsiz dəyişənlər, və yalnız böyük hərflə başlayan callee-lər 
   açar sözlər, snippet-lər, başqa paketlərdən **avtomatik import**, `import`/`package` yolları,
   annotasiyalar. Trigger simvolları: `.` `:` `@` `$`.
 - **Go to definition / declaration / type definition / implementation**
-- **Find references**, **document highlight**, **rename** (string template-lərdə `$x` → `${newName}` daxil)
+- **Find references**, **document highlight**, **rename** (string template-lərdə `$x` → `${newName}` daxil).
+  Adın hansısa istifadəsi həll oluna bilmirsə (məsələn, tipi çıxarılmayan receiver üzərində üzv
+  müraciəti), rename imtina edir və ilk belə yeri xətada göstərir: yalnız həll olunan istifadələri
+  dəyişmək qalanlarını səssizcə sındırardı. Find references yalnız həll edə bildiyi istifadələri qaytarır.
 - **Signature help** (overload-lar, aktiv parametr; `(` və `,` ilə işə düşür)
+- **Call hierarchy** (`textDocument/prepareCallHierarchy`, gələn / gedən çağırışlar) funksiyalar və
+  siniflər üçün. Gələn çağırışlar həll olunmuş istinadlardır, içində olduqları funksiya, konstruktor,
+  `init` bloku, property və ya sinifə görə qruplaşdırılır; sinfin gələn çağırışları onun
+  yaradılmalarıdır (`Foo(...)`, `::Foo`), tip kimi istifadələri yox. Gedən çağırışlar gövdədəki
+  çağırışlar (və `::f` istinadları) — iç-içə lokal funksiya və siniflərin içindəkilər onların
+  altında göstərilir. Find references kimi, receiver tipi çıxarılmayan çağırış siyahıya düşmür.
+- **Type hierarchy** (`textDocument/prepareTypeHierarchy`, supertype / subtype-lar). Supertype
+  yazıları elan olunduğu faylın nöqteyi-nəzərindən həll olunur (tam adlı `a.b.Base` tam adla
+  uyğun gəlməlidir); layihə sinfi yalnız supertype yazısı məhz həmin elementə həll olunanda subtype
+  sayılır, ona görə başqa paketdəki eyni adlı sinif qarışmır. Bundled builtin-lərin (`Any`,
+  `Comparable`, ...) mənbə yeri olmadığı üçün göstərilmir.
+- **Selection range** (seçimi genişlət / daralt): söz, ona qədər olan postfix çağırış zənciri, sonra
+  bütün zəncir (`a.b.c(x).d`), string məzmunu və literalın özü, statement, hər mötərizənin məzmunu və
+  mötərizə cütü, elanın siqnaturası və gövdəsi, elan (KDoc ilə birlikdə), sonda bütün fayl. Tam
+  sintaktikdir, ona görə sınıq kodda da işləyir.
 - **Document / workspace symbols**, **folding ranges**
-- **Semantic tokens**, **inlay hints** (çıxarılmış tiplər)
-- **Formatting** (sənəd və aralıq; raw string məzmununa toxunmur)
+- **Semantic tokens**: `full`, `full/delta` (əvvəlki nəticənin dəyişən orta hissəsini əvəz edən bir
+  edit) və `range` (yalnız görünən sətirlər həll olunur, böyük fayllar sürətli qalır)
+- **Inlay hints** (çıxarılmış tiplər)
+- **Formatting** (sənəd və aralıq; raw string məzmununa toxunmur). Girinti Kotlin kodlaşdırma
+  konvensiyalarına uyğundur: hər mötərizəyə bir səviyyə, davam sətirləri ifadənin başladığı sətirdən
+  bir səviyyə içəri, property accessor-ları (`get()`, `private set`) öz property-sindən bir səviyyə
+  içəri, şərh sətirləri ardınca gələn kodla bir sırada.
 - **Code actions**: istifadəsiz import-u sil, `val` → `var`, `Import 'pkg.Name'`, Organize imports,
-  `_`-a ad dəyiş
+  istifadəsiz dəyişəni sil (`val x = f()` → `f()`; initializer-in yan təsirləri qalır; lokal `_`
+  yeni Kotlin versiyası tələb etdiyi üçün `val _ = …` təklif olunmur)
 - Incremental sənəd sinxronizasiyası (UTF-16 pozisiyalar), `.kt` və `.kts`
+- **İzlənən fayllar**: dinamik qeydiyyatı dəstəkləyən klientlərdən `**/*.kt` və `**/*.kts`
+  fayllarını (və qovluq silinmələrini) izləmək istənilir, beləliklə xarici dəyişikliklər
+  (`git checkout`, generasiya olunmuş mənbələr, başqa redaktor) indeksi yeniləyir. Yaradılan və
+  dəyişən fayllar yenidən yüklənir, ilkin skanın keçdiyi qovluqlarda olanlar istisna olmaqla
+  (`build/` — `build/generated` xaric, gizli qovluqlar, ...); silinən qovluq altındakı bütün
+  faylları indeksdən çıxarır. Açıq sənədlərdə həmişə redaktorun mətni qalır.
 
 ## Qurulum
 
@@ -92,7 +122,7 @@ Alınan `kotlin-lsp` binary-sini `PATH`-a qoyun. Testlər: `go test ./...`.
 ```sh
 kotlin-lsp                  # stdio üzərindən LSP (editorların işə saldığı rejim)
 kotlin-lsp check src/ F.kt  # fayl/qovluqlar üçün diaqnostika (CI üçün)
-kotlin-lsp fmt File.kt      # faylı yerində formatla
+kotlin-lsp fmt File.kt      # faylı yerində formatla (--indent N / --tabs; .editorconfig-ə əməl edir)
 kotlin-lsp deps [DIR]       # Gradle layihəsinin kitabxanalarını həll et və yüklə
 kotlin-lsp --version        # versiya və Kotlin dil səviyyəsi
 kotlin-lsp --log /tmp/kls.log   # server rejimi: loqları fayla yaz (default: stderr)
@@ -119,6 +149,12 @@ və ya `hint`).
   yükləyir, gedişat stderr-ə yazılır); beləliklə kitabxanadan asılı diaqnostikalar
   (`UNRESOLVED_REFERENCE`, çağırış yoxlamaları, `UNSAFE_CALL`) aktiv olur. CI-da `check` heç nə
   yükləməsin deyə bir dəfə `kotlin-lsp deps` işlədin (və keş qovluğunu CI keşinə qoyun, aşağıya bax).
+- Gradle layihəsinin içində hansı yollar verilməsindən asılı olmayaraq bütün layihə indekslənir
+  (digər modullar və source set-lər, `build/generated/**`), bildirilən isə yalnız verilən fayl və
+  qovluqlardır: `check app/src/main` həmin fayllar üçün `check .` ilə eyni diaqnostikanı verir.
+- İlk yol Gradle layihəsində deyilsə, `check` bunu stderr-ə yazır (o zaman kitabxanadan asılı
+  yoxlamalar sönülüdür) və ondan üç səviyyəyə qədər aşağıda tapılan Gradle layihələrini sadalayır
+  (məs. `apps/android`).
 
 ```sh
 kotlin-lsp deps . && kotlin-lsp check .
@@ -126,7 +162,11 @@ kotlin-lsp deps . && kotlin-lsp check .
 
 ### `fmt`
 
-`kotlin-lsp fmt File.kt...` faylları 4 boşluqlu girinti ilə yerində yenidən yazır. I/O xətasında exit kodu `2`.
+`kotlin-lsp fmt [--indent N | --tabs] File.kt...` faylları yerində yenidən yazır. Girinti vahidi
+verilibsə `--indent N` (N boşluq) və ya `--tabs`, yoxdursa faylın `.editorconfig`-i (fayla uyğun
+bölmələrdəki `indent_style`, `indent_size`, `tab_width`; `root = true` faylına qədər), o da yoxdursa
+4 boşluqdur. Redaktorun `textDocument/formatting` sorğusu redaktorun göndərdiyi `FormattingOptions`-dan
+istifadə edir. I/O xətasında və ya yanlış seçimdə exit kodu `2`.
 
 ### `deps`
 
@@ -183,6 +223,54 @@ indekslənir.
 
 Kitabxanalar yüklənənədək kitabxanadan asılı yoxlamalar söndürülüdür; redaktə imkanları workspace
 mənbələri və daxili stdlib stub-ları ilə işləyir.
+
+Heç cür əlçatan olmayan repozitoriya (host adı tapılmır, bağlantı rədd edilir və ya bütün təkrar
+cəhdlərdə alınmır; məs. bağlanmış `maven.pkg.jetbrains.space`) ilk uğursuzluqdan sonra həllin
+qalan hissəsində ötürülür, digər repozitoriyalar isə yenə soruşulur. Fayl yalnız hansısa
+repozitoriya cavab verəndə "dərc edilməyib" kimi qeyd olunur; heç biri cavab verməyəndə (offline)
+heç nə qeyd olunmur və növbəti online işləmədə yüklənir.
+
+## Kotlin Multiplatform (KMP)
+
+Modul build skripti multiplatform plaginini tətbiq edəndə (`kotlin("multiplatform")`,
+`org.jetbrains.kotlin.multiplatform`, `alias(libs.plugins.kotlinMultiplatform)`, ...) və ya
+`src/commonMain` olanda multiplatform sayılır. Kod `src/<set>/kotlin` qovluqlarındadır
+(`commonMain`, `androidMain`, `iosMain`, `jvmMain`, `desktopMain`, `jsMain`, `wasmJsMain`,
+`nativeMain`, `appleMain`, `iosArm64Main` kimi hədəf set-ləri və uyğun `*Test` set-ləri).
+
+- **Source set görünməsi.** Set qrafı Kotlin-in default hierarchy template-indən, build skriptindəki
+  hədəflərdən (`androidTarget()`, `jvm("desktop")`, `iosArm64()`, `js { }`, ...), `dependsOn` ilə
+  yaradılan xüsusi set-lərdən (`val mobileMain by creating { dependsOn(commonMain.get()) }`,
+  `iosMain.get().dependsOn(x)`, `getByName("x") { dependsOn(...) }`,
+  `configure(listOf(iosMain, jvmMain)) { get().dependsOn(x) }`) və
+  `applyHierarchyTemplate { group("x") { withJvm() } }`-dən qurulur. Set-dəki kod öz
+  deklarasiyalarını və asılı olduğu set-lərinkini (tranzitiv) görür; test set-i həm də öz main
+  set-ini və həmin asılılıqların test set-lərini görür. Beləliklə `commonMain` heç vaxt `androidMain`
+  koduna resolve olunmur: go to definition, hover, completion və auto-import yalnız görünəni təklif
+  edir, yalnız başqa platformanın set-ində elan olunmuş ad isə unresolved kimi göstərilir. Modullar
+  arasında set-lər adla uyğunlaşır (`commonMain` asılılığın `commonMain`-ini görür; Android kodu
+  asılılığın JVM variantını da istifadə edə bilər). KMP olmayan modul (Android tətbiqinin
+  `src/main`-i) Android və ya JVM üçün kompilyasiya olunan set-ləri görür.
+- **expect / actual.** `commonMain`-dəki istifadə `expect` deklarasiyasına, platform set-ində (hər
+  ikisi görünəndə) həmin set-in `actual`-ına resolve olunur. `expect` deklarasiyasının adında go to
+  definition onun `actual`-larını, `actual`-da isə `expect`-i göstərir; `expect` (və ya onun
+  istifadəsi) üzərində `textDocument/implementation` actual-ları siyahılayır. Hover set-i və rolu
+  göstərir (`expect` · actual: androidMain, iosMain). Çatışmayan actual-lar xəbər verilmir.
+- **Platforma API-ləri.** Qeyri-JVM hədəf üçün də kompilyasiya olunan set-də (iOS və ya JS hədəfli
+  modulun `commonMain`-i, `iosMain`, ...) `java.*`, `javax.*` və `android.*` görünmür: onların
+  importu unresolved kimi göstərilir, completion və auto-import onları təklif etmir.
+  `androidMain`/`jvmMain`-də (və yalnız JVM hədəflərinin paylaşdığı set-lərdə) adi qaydada resolve
+  olunur.
+- **Kitabxanalar.** Server asılılıqların JVM/Android variantlarını indeksləyir. Onlar JVM əsaslı
+  set-lərin API-sini təsvir edir, `commonMain`-in API-si isə onların alt çoxluğudur. Yalnız başqa
+  platformalar üçün kompilyasiya olunan set-də (`iosMain`, `jsMain`, `wasmJsMain`, `nativeMain`, ...)
+  bu, həmin set-in API-si deyil (`platform.UIKit`, `kotlinx.cinterop`, ümumi siniflərin yalnız iOS
+  üzvləri), ona görə kitabxanadan asılı yoxlamalar (unresolved, çağırışlar, unsafe call, opt-in,
+  delegate) orada işləmir; sintaksis, importlar, redeclaration, `val` təyinatı və istifadə
+  olunmayan dəyişənlər yoxlanılır.
+- **Əmin olmayanda icazəli.** Asılılıqlarını server müəyyən edə bilmədiyi set (qeyri-adi build
+  skripti, convention plugin) hər şeyi görür və hər yerdən görünür, kitabxanalarına etibar edilmir;
+  hədəfləri bilinməyən modulda java.* API görünən qalır.
 
 ## Keş
 
@@ -316,8 +404,15 @@ Yalnız aşağıdakılar ödəndikdə bildirilir:
 - həmin adda heç bir extension tətbiq oluna bilməz: receiver-i həmin tip, supertype, tip parametri və ya
   `Any` olan (və ya başa düşülməyən) hər extension, eləcə də həmin adda hər member extension
   (implicit receiver-lərdən asılı ola bilər) bildirişi susdurur
-- dəyər eyni elan daxilində əvvəl `is`/`as`/`as?`/`assertIs<T>` ilə yoxlanıbsa, üzv həmin smart-cast
-  tiplərində də olmamalıdır (və o tiplər məlum olmalıdır)
+- dəyər eyni elan daxilində əvvəl `is`/`!is`/`as`/`as?`/`assertIs<T>` ilə yoxlanıbsa
+  (`if (x !is T) return` ardınca gələnləri smart-cast edir), üzv həmin smart-cast tiplərində də
+  olmamalıdır (və o tiplər məlum olmalıdır)
+- tip onu yazan faylın gördüyü kimi axtarılır: üzvün elan olunmuş tipi (başqa fayldakı
+  `List<Payout>`, tip arqumentləri daxil) həmin faylın paketi və import-ları ilə, keyfiyyətləndirilmiş
+  tip (`Step.Waiting`, `okhttp3.Request.Builder`) seqment-seqment; nested class öz xarici class-ından
+  kənarda, import edilməyibsə, eyni adlı top-level class kimi götürülmür
+- Java class-larının statik üzvlərinə superclass-lardan və implement edilən interfeyslərdən gələnlər
+  də daxildir (`FrameLayout.LayoutParams.WRAP_CONTENT`, `DatePickerDialog.BUTTON_POSITIVE`)
 - nə ad, nə də receiver tipi generasiya olunmuş kimi görünmür (yuxarıya bax)
 
 ### Çağırışlar (`NAMED_PARAMETER_NOT_FOUND`, `TOO_MANY_ARGUMENTS`, `NO_VALUE_FOR_PARAMETER`)
@@ -366,6 +461,10 @@ və ya `for` dəyişəni. `val`-ın initializer-i özü dəqiq nullable olmalıd
   `x is`/`!is`/`as`/`as?`, `x!!`, `x ?:`, `x?.`, `requireNotNull(x)`/`checkNotNull(x)`/`require`/`check`/`assert`,
   `x.isNullOrEmpty()`/`isNullOrBlank()`, ya da `when (x)`. Axın analizi aparmır: `if (x == null) return`
   ardınca istifadələr (düzgün olaraq) susur, eyni adın əlaqəsiz əvvəlki müqayisəsi də susdurur.
+- axın analizi bunu dəqiqləşdirir: `when (x?.p) { "k" -> x.q }` (null olmayan sabit budaq, ya da
+  `null ->`-dan sonrakı istənilən budaq) və `if (x?.p == "k")` `x`-i smart-cast edir; literal olmayan
+  sabitlə müqayisə olunan budaq (`Intent.ACTION_VIEW ->`) naməlum sayılır (susur); `val v = x?.…`-dan
+  sonra `x`-in istifadələri susur (Kotlin 2 `v != null`-u `x`-ə ötürür)
 - faylın import-ları həll olunmalıdır (yuxarıdakı qapı) və kitabxanalar indekslənməlidir, çünki
   kitabxana funksiyalarının nullability-si oradan gəlir
 

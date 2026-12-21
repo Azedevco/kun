@@ -1450,10 +1450,10 @@ func (w *walker) evalElvis(n *fnode, s fstate, boolCtx bool) (fstate, fstate) {
 
 func (w *walker) evalWhen(n *fnode, s fstate) fstate {
 	cur := s
-	subjX := false
+	subjX, subjS := false, false
 	if n.subj != nil {
 		cur = w.evalJoin(n.subj, s)
-		subjX, _ = w.classify(n.subj)
+		subjX, subjS = w.classify(n.subj)
 	}
 	var ends []fstate
 	hasElse := false
@@ -1473,7 +1473,8 @@ func (w *walker) evalWhen(n *fnode, s fstate) fstate {
 				ct, cf = w.eval(c.e, fcur, true)
 			case c.kind == 'i':
 				ct, cf = fcur, fcur
-				if subjX && !c.nullable {
+				if (subjX || subjS) && !c.nullable {
+					// `x?.p is T` (T not nullable) holds only when x is not null, too
 					if c.neg {
 						cf = nnOf(fcur)
 					} else {
@@ -1493,6 +1494,18 @@ func (w *walker) evalWhen(n *fnode, s fstate) fstate {
 					if isNullLit(c.e) {
 						cf = nnOf(se)
 					} else {
+						ct = unknownOf(se)
+					}
+				} else if subjS {
+					// `when (x?.p) { "k" -> … }`: a non-null constant matches only when x is not
+					// null; after a `null ->` branch, x?.p (hence x) is not null
+					if isNullLit(c.e) {
+						cf = nnOf(se)
+					} else if isNonNullLit(c.e) {
+						ct = nnOf(se)
+					} else {
+						// `Intent.ACTION_VIEW -> intent.data`: a constant of non-null type smart
+						// casts x as well; whether this one has such a type is not known here
 						ct = unknownOf(se)
 					}
 				}
@@ -1710,6 +1723,11 @@ func (r *Resolver) flowNullable(f *File, start, end int) (state fstate, ok bool)
 	if lo < 0 || hi < lo || start < lo || start > hi {
 		return 0, false
 	}
+	if aliasedSafeChain(code[lo:start], tgt.names) {
+		// `val v = x?.copy()` … `v?.also { x.f() }`: Kotlin 2 carries v's non-nullness back to x
+		// through the alias; the walker does not model that, so stay silent
+		return sU, true
+	}
 	hi++
 	src := f.Doc.Text
 	nl := make([]bool, hi-lo)
@@ -1745,4 +1763,35 @@ func (r *Resolver) flowNullable(f *File, start, end int) (state fstate, ok bool)
 		return 0, false
 	}
 	return w.found, true
+}
+
+// aliasedSafeChain reports whether toks declare `val v = <names>?.…`, a local whose
+// initializer is a safe-call chain on the tracked path.
+func aliasedSafeChain(toks []kotlin.Token, names []string) bool {
+	for k := 0; k+3 < len(toks); k++ {
+		if toks[k].Kind != kotlin.Keyword || toks[k].Text != "val" || toks[k+1].Kind != kotlin.Ident ||
+			toks[k+2].Kind != kotlin.Op || toks[k+2].Text != "=" {
+			continue
+		}
+		m := k + 3
+		ok := true
+		for n, name := range names {
+			if m >= len(toks) || toks[m].Kind != kotlin.Ident || nm(toks[m]) != name {
+				ok = false
+				break
+			}
+			m++
+			if n < len(names)-1 {
+				if m >= len(toks) || toks[m].Text != "." {
+					ok = false
+					break
+				}
+				m++
+			}
+		}
+		if ok && m < len(toks) && toks[m].Kind == kotlin.Op && toks[m].Text == "?." {
+			return true
+		}
+	}
+	return false
 }

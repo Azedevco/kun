@@ -71,11 +71,11 @@ func (s *Server) codeAction(p CodeActionParams) []CodeAction {
 				out = append(out, a)
 			}
 		case "UNUSED_VARIABLE":
-			start := f.Doc.Offset(d.Range.Start)
-			name := f.Doc.Text[start:f.Doc.Offset(d.Range.End)]
-			out = append(out, CodeAction{Title: "Rename to _", Kind: "quickfix",
-				Diagnostics: []Diagnostic{d}, Edit: single(TextEdit{Range: d.Range, NewText: "_"})})
-			_ = name
+			// `val _ = …` is not valid for a local before Kotlin 2.2: drop the declaration and
+			// keep its initializer (whose side effects may matter)
+			if a, ok := removeVariableAction(f, d); ok {
+				out = append(out, a)
+			}
 		}
 	}
 	// import an unresolved name under the cursor
@@ -95,6 +95,9 @@ func (s *Server) codeAction(p CodeActionParams) []CodeAction {
 			}
 		}
 		for _, t := range cands {
+			if !s.ws.FileVisible(f, t.File) {
+				continue // another KMP source set, or the JVM API in common code
+			}
 			if e := s.autoImport(f, t); e != nil {
 				out = append(out, CodeAction{Title: "Import '" + r.QualifiedName(t) + "'", Kind: "quickfix", Edit: single(e...)})
 			}
@@ -113,7 +116,7 @@ func (s *Server) codeAction(p CodeActionParams) []CodeAction {
 		first := true
 		for _, t := range r.ImportableExtensions(f, j) {
 			qn := r.QualifiedName(t)
-			if seen[qn] {
+			if seen[qn] || !s.ws.FileVisible(f, t.File) {
 				continue
 			}
 			seen[qn] = true
@@ -521,4 +524,40 @@ func removeLineEdit(f *analysis.File, im kotlin.Import) TextEdit {
 		start, end = ls, le
 	}
 	return TextEdit{Range: f.Doc.Range(start, end)}
+}
+
+// removeVariableAction turns `val x = expr` (or `val x: T = expr`) into `expr`.
+func removeVariableAction(f *analysis.File, d Diagnostic) (CodeAction, bool) {
+	code := f.Code()
+	start := f.Doc.Offset(d.Range.Start)
+	j := f.CodeIndex(start)
+	if j < 1 || code[j].Start != start || code[j-1].Kind != kotlin.Keyword || code[j-1].Text != "val" && code[j-1].Text != "var" {
+		return CodeAction{}, false
+	}
+	nest := 0
+	for k := j + 1; k+1 < len(code) && k < j+40; k++ {
+		t := code[k]
+		switch t.Kind {
+		case kotlin.LParen, kotlin.LBracket:
+			nest++
+		case kotlin.RParen, kotlin.RBracket:
+			nest--
+		case kotlin.LBrace, kotlin.RBrace, kotlin.EOF:
+			return CodeAction{}, false
+		case kotlin.Keyword:
+			if t.Text == "by" {
+				return CodeAction{}, false
+			}
+		case kotlin.Op:
+			if t.Text == ";" {
+				return CodeAction{}, false
+			}
+			if t.Text == "=" && nest == 0 {
+				return CodeAction{Title: "Remove variable '" + strings.Trim(code[j].Text, "`") + "'", Kind: "quickfix",
+					Diagnostics: []Diagnostic{d},
+					Edit:        &WorkspaceEdit{Changes: map[string][]TextEdit{f.URI: {{Range: f.Doc.Range(code[j-1].Start, code[k+1].Start), NewText: ""}}}}}, true
+			}
+		}
+	}
+	return CodeAction{}, false
 }

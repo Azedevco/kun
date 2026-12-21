@@ -158,9 +158,14 @@ func (s *Server) completion(p CompletionParams) *CompletionList {
 				}
 			}
 			if recv.Name != "" && (recv.Static == nil || recv.Static.Decl.Kind == kotlin.KindObject) {
-				for _, ct := range r.LookupType(f, recv.Name) {
+				cts := recv.Scoped // the class the declaring file meant, when known
+				if len(cts) == 0 {
+					cts = r.LookupType(f, recv.Name)
+				}
+				for _, ct := range cts {
 					if analysis.IsClassLike(ct.Decl) {
 						members = append(members, r.Members(ct)...)
+						members = append(members, r.SyntheticMembersOf(ct)...)
 						break
 					}
 				}
@@ -175,8 +180,27 @@ func (s *Server) completion(p CompletionParams) *CompletionList {
 				}
 				members = append(members, r.Extensions(f, "Any", "")...)
 			}
+			// an override hides what it overrides (`toString` of the class and of `Any`):
+			// members come own-class first, so keep the first of each name and parameter types
+			overridden := map[string]bool{}
 			for i, m := range members {
 				if m.Decl.Kind == kotlin.KindConstructor || m.Decl.Kind == kotlin.KindInit || m.Decl.Name == "" {
+					continue
+				}
+				if m.Decl.Receiver == "" && m.Decl.Parent != nil {
+					sig := m.Decl.Name + "("
+					for _, p := range m.Decl.Params {
+						sig += p.Type + ","
+					}
+					if m.Decl.Kind != kotlin.KindFunction {
+						sig = m.Decl.Name + "\x00prop"
+					}
+					if overridden[sig] {
+						continue
+					}
+					overridden[sig] = true
+				}
+				if !privateAccessible(m, f, off) {
 					continue
 				}
 				if strings.HasSuffix(before, "::") && false {
@@ -196,7 +220,7 @@ func (s *Server) completion(p CompletionParams) *CompletionList {
 	// annotations
 	if strings.HasSuffix(before, "@") {
 		for _, t := range r.TypesNamedPrefix(prefix) {
-			if t.Decl.HasModifier("annotation") {
+			if t.Decl.HasModifier("annotation") && s.ws.FileVisible(f, t.File) {
 				add(s.itemFor(r, t, sortKey(1, 0), s.autoImport(f, t)))
 			}
 		}
@@ -227,8 +251,8 @@ func (s *Server) completion(p CompletionParams) *CompletionList {
 		}
 		others := append(r.TypesNamedPrefix(prefix), r.TopLevelNamedPrefix(prefix)...)
 		for i, t := range others {
-			if visible[t.Decl.Name] || s.ws.IsBuiltin(t.File) || t.Decl.HasModifier("private") {
-				continue
+			if visible[t.Decl.Name] || s.ws.IsBuiltin(t.File) || t.Decl.HasModifier("private") || !s.ws.FileVisible(f, t.File) {
+				continue // (another KMP source set's code, or java.* in common code)
 			}
 			if t.Decl.Parent != nil && !analysis.IsClassLike(t.Decl.Parent) {
 				continue
@@ -257,6 +281,31 @@ func (s *Server) completion(p CompletionParams) *CompletionList {
 		}
 	}
 	return list
+}
+
+// privateAccessible reports whether m may be referenced at offset off of f.
+// Kotlin: a private member is visible inside its declaring class (nested classes
+// included; a companion's private members also to the class around it), and a
+// private top-level declaration only in its own file.
+func privateAccessible(m analysis.Target, f *analysis.File, off int) bool {
+	d := m.Decl
+	if !d.HasModifier("private") {
+		return true
+	}
+	if m.File != f {
+		return false
+	}
+	owner := d.Parent
+	for owner != nil && !analysis.IsClassLike(owner) {
+		owner = owner.Parent
+	}
+	if owner == nil {
+		return true // top-level private: same file
+	}
+	if owner.Kind == kotlin.KindObject && owner.HasModifier("companion") && owner.Parent != nil {
+		owner = owner.Parent
+	}
+	return off >= owner.Start && off <= owner.End
 }
 
 func smartCasts(r *analysis.Resolver, f *analysis.File, j int) []string {

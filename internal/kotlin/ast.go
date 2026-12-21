@@ -83,7 +83,10 @@ type Decl struct {
 	IsVar         bool
 	Variance      string // type parameters: "in", "out" or "" (declaration-site variance)
 	Delegated     bool   // property declared with `by`
-	Implicit      bool   // synthesized (e.g. lambda `it`)
+	// Field is a property's explicit backing field (Kotlin 2.3 `field = MutableStateFlow(0)`):
+	// where it is visible (the declaring class or file) the property has the field's type.
+	Field    *Decl
+	Implicit bool // synthesized (e.g. lambda `it`)
 
 	Children []*Decl // members
 	Locals   []*Decl // local declarations, lambda params (flattened)

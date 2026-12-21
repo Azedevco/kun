@@ -398,6 +398,7 @@ func (r *Resolver) certainNameSite(f *File, j int, depth int, call bool, site *c
 	start := j
 	var recv Type
 	var recvStatic *Target
+	var recvScoped []Target
 	recvNullable := false
 	if IsQualified(code, j) {
 		if code[j-1].Text == "::" {
@@ -408,7 +409,7 @@ func (r *Resolver) certainNameSite(f *File, j int, depth int, call bool, site *c
 			return TypeRef{}, -1, false
 		}
 		start = s
-		recv, recvStatic = rr.Full, rr.Static
+		recv, recvStatic, recvScoped = rr.Full, rr.Static, rr.Scoped
 		if recvStatic != nil {
 			recv = Type{Name: recvStatic.Decl.Name}
 		}
@@ -421,7 +422,7 @@ func (r *Resolver) certainNameSite(f *File, j int, depth int, call bool, site *c
 	var cands []Target
 	if IsQualified(code, j) && code[j-1].Text != "::" && (recv.Name != "" || recvStatic != nil) && f.DeclAtName(code[j].Start) == nil {
 		// the receiver is certain: look the name up on it
-		cands = r.qualifiedTargets(f, j, TypeRef{Name: recv.Name, Static: recvStatic})
+		cands = r.qualifiedTargets(f, j, TypeRef{Name: recv.Name, Static: recvStatic, Scoped: recvScoped})
 	} else {
 		cands = r.resolveIdentAt(f, j)
 	}
@@ -476,6 +477,9 @@ func (r *Resolver) certainNameSite(f *File, j int, depth int, call bool, site *c
 		}
 	}
 	one := func(tg Target) (TypeRef, bool) {
+		if fv, ok := fieldView(f, tg); ok && !call {
+			tg = fv
+		}
 		d := tg.Decl
 		var tn string
 		var bodyRef *TypeRef
@@ -544,13 +548,17 @@ func (r *Resolver) certainNameSite(f *File, j int, depth int, call bool, site *c
 		case d.Kind == kotlin.KindEnumEntry && d.Parent != nil:
 			scoped = []Target{{d.Parent, tg.File}}
 		case d.Type != "" && BaseType(d.Type) == tn:
-			scoped = r.scopedClasses(tg.File, tn)
+			scoped = r.scopedTypeClasses(tg.File, d.Type)
 		case d.Type == "" && bodyRef != nil && bodyRef.Name == tn:
 			scoped = bodyRef.Scoped
 		}
 		if tn == "" && full.Known() {
 			tn = full.Name // generic return type bound from the receiver / arguments
 			scoped = nil
+		}
+		if scoped == nil && full.Known() && full.Name == tn && full.Origin != nil {
+			// a type argument substituted from where it was written (`List<Payout>` in another file)
+			scoped = r.scopedTypeClasses(full.Origin, full.QualName())
 		}
 		if tn == "" {
 			return TypeRef{}, false
@@ -1073,6 +1081,9 @@ func (r *Resolver) topLevelOnlyElsewhere(f *File, name string) bool {
 	for _, t := range ts {
 		if t.Decl.Parent != nil || t.File == nil || r.W.IsBuiltin(t.File) {
 			return false
+		}
+		if !r.W.IsLibrary(t.File) && !r.W.FileVisible(f, t.File) {
+			continue // another KMP source set's code (androidMain seen from commonMain)
 		}
 		pkg := r.W.PackageOf(t.File)
 		if pkg == "" || pkg == r.W.PackageOf(f) || isDefaultImport(pkg) {

@@ -5,7 +5,7 @@
 //	kotlin-lsp            # serve LSP over stdio
 //	kotlin-lsp --version
 //	kotlin-lsp check FILE...   # print diagnostics (CI-friendly)
-//	kotlin-lsp fmt FILE...     # format files in place
+//	kotlin-lsp fmt [--indent N | --tabs] FILE...  # format files in place (.editorconfig aware)
 //	kotlin-lsp deps [DIR]      # download the Gradle project's libraries (and android.jar)
 package main
 

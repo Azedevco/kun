@@ -50,6 +50,8 @@ type Workspace struct {
 	gs genState // generated-code model (generated.go)
 
 	optIn optInConfig // project-wide opt-ins from the build (optin.go)
+
+	ss ssCache // KMP source sets (sourceset.go)
 }
 
 type index struct {
@@ -339,9 +341,13 @@ func (w *Workspace) Update(doc *text.Document, open bool) *File {
 	graftGenerated(ast)
 	f := &File{URI: doc.URI, Doc: doc, AST: ast, Open: open}
 	w.mu.Lock()
+	_, existed := w.files[doc.URI]
 	w.files[doc.URI] = f
 	w.gen++
 	w.mu.Unlock()
+	if !existed || isBuildFile(doc.URI) {
+		w.ssInvalidate() // a new source set directory or a changed build script
+	}
 	return f
 }
 
@@ -362,6 +368,7 @@ func (w *Workspace) Remove(uri string) {
 	delete(w.files, uri)
 	w.gen++
 	w.mu.Unlock()
+	w.ssInvalidate()
 }
 
 // Get returns a file.
@@ -390,6 +397,49 @@ func (w *Workspace) Files() []*File {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].URI < out[j].URI })
 	return out
+}
+
+// Indexed reports whether LoadDir(root) would index the Kotlin file at path: it lies under root,
+// outside skipped and hidden directories, except for sources under build/generated.
+func Indexed(root, path string) bool {
+	if !strings.HasSuffix(path, ".kt") && !strings.HasSuffix(path, ".kts") {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i, d := range parts[:len(parts)-1] {
+		if d == "build" {
+			return i+1 < len(parts)-1 && parts[i+1] == "generated"
+		}
+		if skipDirs[d] || strings.HasPrefix(d, ".") {
+			return false
+		}
+	}
+	return true
+}
+
+// RemoveDir drops every file that is not open under the directory dir (a deleted folder).
+func (w *Workspace) RemoveDir(dir string) int {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	w.mu.Lock()
+	n := 0
+	for uri, f := range w.files {
+		if strings.HasPrefix(uri, prefix) && !f.Open {
+			delete(w.files, uri)
+			n++
+		}
+	}
+	if n > 0 {
+		w.gen++
+	}
+	w.mu.Unlock()
+	if n > 0 {
+		w.ssInvalidate() // (lock order: ss.mu is never taken while holding mu)
+	}
+	return n
 }
 
 // skipDirs are directories never scanned.

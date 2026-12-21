@@ -86,10 +86,13 @@ func (r *Resolver) targetFull(f *File, tg Target, call bool, recv Type, cs *call
 		}
 		return Type{}
 	}
+	if fv, ok := fieldView(f, tg); ok {
+		tg, d = fv, fv.Decl
+	}
 	var base Type
 	switch {
 	case d.Type != "":
-		base = ParseType(d.Type).MarkParams(r.paramNamer(d))
+		base = ParseType(d.Type).MarkParams(r.paramNamer(d)).WithOrigin(tg.File)
 	case d.Kind == kotlin.KindFunction && d.Initializer == "" && d.BodyStart >= 0:
 		base = Type{Name: "Unit"}
 	default:
@@ -110,6 +113,18 @@ func (r *Resolver) targetFull(f *File, tg Target, call bool, recv Type, cs *call
 		return Type{}
 	}
 	return base.Subst(bind)
+}
+
+// fieldView returns the explicit backing field of the property tg (Kotlin 2.3 `field =
+// MutableStateFlow(0)`) when the use site f can see it: there the property has the field's type.
+// The field is private to the declaring class; any use in the declaring file is accepted, which
+// at worst gives a use outside the class the more specific type (fewer diagnostics, never more).
+func fieldView(f *File, tg Target) (Target, bool) {
+	d := tg.Decl
+	if d.Field == nil || f == nil || f != tg.File || d.Kind != kotlin.KindProperty {
+		return tg, false
+	}
+	return Target{d.Field, tg.File}, true
 }
 
 // isKotlinAny reports whether the name `Any` as written in file f denotes kotlin.Any (and not,

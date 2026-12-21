@@ -11,7 +11,7 @@ import (
 // Like the unresolved-reference check it needs the libraries (declared nullability of library
 // functions) and a file whose imports all resolve.
 func (s *Server) unsafeCallDiagnostics(f *analysis.File) []Diagnostic {
-	if !s.libsReady || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
+	if !s.libsFor(f) || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
 		return nil
 	}
 	r := s.ws.NewResolver()

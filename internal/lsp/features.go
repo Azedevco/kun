@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -98,6 +99,11 @@ func (s *Server) describe(r *analysis.Resolver, t analysis.Target) string {
 		where += " · Kotlin standard library"
 	} else if s.ws.IsLibrary(t.File) {
 		where += " · library"
+	} else if ss, ok := s.ws.SourceSet(t.File); ok {
+		where += " · source set `" + ss.Name + "`"
+	}
+	if mark := expectActualNote(r, t); mark != "" {
+		where += " · " + mark
 	}
 	if where != "" {
 		b.WriteString("\n*" + strings.TrimPrefix(where, " · ") + "*\n")
@@ -121,7 +127,16 @@ func signatureOf(r *analysis.Resolver, t analysis.Target) string {
 	if sig == "" || d.SigEnd == 0 && d.Kind != kotlin.KindLambdaParam {
 		switch d.Kind {
 		case kotlin.KindFunction:
-			sig = "fun " + d.Name + "()"
+			// synthetic members (`copy`, `valueOf`) carry their parameters but no source
+			var ps []string
+			for _, p := range d.Params {
+				q := p.Name + ": " + p.Type
+				if p.Initializer != "" {
+					q += " = …"
+				}
+				ps = append(ps, q)
+			}
+			sig = "fun " + d.Name + "(" + strings.Join(ps, ", ") + ")"
 		default:
 			sig = d.Name
 		}
@@ -157,8 +172,19 @@ func signatureOf(r *analysis.Resolver, t analysis.Target) string {
 // ---- navigation ----
 
 func (s *Server) definition(p TextDocumentPositionParams) []Location {
-	_, _, _, ts := s.resolveAt(p)
+	f, r, tok, ts := s.resolveAt(p)
 	out := []Location{}
+	if len(ts) == 1 && ts[0].File == f && ts[0].Decl.NameStart == tok.Start {
+		// on the name of an expect (actual) declaration itself: go to its actuals (expect)
+		for _, c := range r.ExpectActualCounterparts(ts[0]) {
+			if l := s.location(c); l != nil {
+				out = append(out, *l)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
 	for _, t := range ts {
 		if l := s.location(t); l != nil {
 			out = append(out, *l)
@@ -188,13 +214,23 @@ func (s *Server) typeDefinition(p TextDocumentPositionParams) []Location {
 }
 
 func (s *Server) implementation(p TextDocumentPositionParams) []Location {
-	_, _, _, ts := s.resolveAt(p)
+	_, r, _, ts := s.resolveAt(p)
 	out := []Location{}
 	if len(ts) == 0 {
 		return out
 	}
 	t := ts[0]
 	d := t.Decl
+	// an expect declaration is implemented by its actuals (in the platform source sets)
+	if d.HasModifier("expect") || d.Parent != nil && hasModifierUp(d.Parent, "expect") {
+		for _, c := range r.ExpectActualCounterparts(t) {
+			if c.Decl.HasModifier("actual") || c.Decl.Parent != nil && hasModifierUp(c.Decl.Parent, "actual") {
+				if l := s.location(c); l != nil {
+					out = append(out, *l)
+				}
+			}
+		}
+	}
 	var typeName, member string
 	if analysis.IsClassLike(d) {
 		typeName = d.Name
@@ -248,9 +284,18 @@ func (s *Server) implementation(p TextDocumentPositionParams) []Location {
 
 // findReferences returns all locations referring to target (optionally including its declaration).
 func (s *Server) findReferences(target analysis.Target, includeDecl bool) map[string][]kotlin.Token {
+	out, _ := s.findReferencesUnknown(target, includeDecl)
+	return out
+}
+
+// findReferencesUnknown is findReferences that also returns the project uses of the name that
+// resolve to nothing at all (a receiver whose type could not be inferred): any of them may be a
+// reference that the result misses.
+func (s *Server) findReferencesUnknown(target analysis.Target, includeDecl bool) (map[string][]kotlin.Token, []Location) {
 	r := s.ws.NewResolver()
 	d := target.Decl
 	out := map[string][]kotlin.Token{}
+	var unknown []Location
 	files := s.ws.Files()
 	if d.IsLocal() || d.HasModifier("private") && d.Parent == nil {
 		files = []*analysis.File{target.File}
@@ -276,6 +321,9 @@ func (s *Server) findReferences(target analysis.Target, includeDecl bool) map[st
 			}
 			_, ts := r.ResolveAt(f, t.Start)
 			_ = j
+			if len(ts) == 0 && !s.ws.IsLibrary(f) && !s.ws.IsBuiltin(f) && f.DeclAtName(t.Start) == nil {
+				unknown = append(unknown, Location{URI: f.URI, Range: tokenNameRange(f, t)})
+			}
 			for _, x := range ts {
 				if x.Decl == d {
 					out[f.URI] = append(out[f.URI], t)
@@ -284,7 +332,7 @@ func (s *Server) findReferences(target analysis.Target, includeDecl bool) map[st
 			}
 		}
 	}
-	return out
+	return out, unknown
 }
 
 func tokenNameRange(f *analysis.File, t kotlin.Token) Range {
@@ -405,7 +453,14 @@ func (s *Server) rename(p RenameParams) (any, *jsonrpc.Error) {
 	if kotlin.HardKeywords[name] {
 		newText = "`" + name + "`"
 	}
-	refs := s.findReferences(ts[0], true)
+	refs, unknown := s.findReferencesUnknown(ts[0], true)
+	if len(unknown) > 0 && !ts[0].Decl.IsLocal() {
+		// renaming only the uses that could be resolved would silently break the others
+		u := unknown[0]
+		msg := fmt.Sprintf("Cannot rename '%s' safely: %d use(s) of that name could not be resolved (first: %s:%d). Rename them by hand.",
+			ts[0].Decl.Name, len(unknown), u.URI, u.Range.Start.Line+1)
+		return nil, &jsonrpc.Error{Code: jsonrpc.InvalidRequest, Message: msg}
+	}
 	edit := WorkspaceEdit{Changes: map[string][]TextEdit{}}
 	for u, toks := range refs {
 		f := s.ws.Get(u)
@@ -804,4 +859,50 @@ func (s *Server) inlayHint(p InlayHintParams) []InlayHint {
 		return true
 	})
 	return out
+}
+
+func hasModifierUp(d *kotlin.Decl, m string) bool {
+	for ; d != nil; d = d.Parent {
+		if d.HasModifier(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// expectActualNote describes the KMP role of a declaration for hover: `expect` with the source
+// sets of its actuals, or `actual` with the source set of its expect declaration.
+func expectActualNote(r *analysis.Resolver, t analysis.Target) string {
+	d := t.Decl
+	var kind string
+	switch {
+	case d.HasModifier("expect") || d.Parent != nil && hasModifierUp(d.Parent, "expect"):
+		kind = "expect"
+	case d.HasModifier("actual"):
+		kind = "actual"
+	default:
+		return ""
+	}
+	var sets []string
+	seen := map[string]bool{}
+	for _, c := range r.ExpectActualCounterparts(t) {
+		name := "?"
+		if ss, ok := r.W.SourceSet(c.File); ok {
+			name = ss.Name
+		}
+		if !seen[name] {
+			seen[name] = true
+			sets = append(sets, name)
+		}
+	}
+	sort.Strings(sets)
+	switch {
+	case kind == "expect" && len(sets) > 0:
+		return "`expect` · actual: " + strings.Join(sets, ", ")
+	case kind == "expect":
+		return "`expect`"
+	case len(sets) > 0:
+		return "`actual` · expect: " + strings.Join(sets, ", ")
+	}
+	return "`actual`"
 }

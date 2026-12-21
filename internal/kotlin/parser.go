@@ -45,6 +45,7 @@ func Parse(src string, script bool) *File {
 	checkBrackets(p.toks, f)
 	p.parseFile()
 	checkAdjacentOperands(p.toks, f)
+	checkDanglingAccess(p.toks, f)
 	return f
 }
 
@@ -1246,13 +1247,18 @@ func (p *parser) parseAccessors(d *Decl) {
 				f.Type = p.parseType()
 			}
 			f.SigEnd = p.prevEnd()
+			f.BodyStart, f.BodyEnd = -1, -1
 			if p.accept("=") {
 				s := p.cur().Start
 				p.withCtx(d, func() { p.skipExpr(stopProp) })
 				f.Initializer = p.textFrom(s)
+				f.BodyStart, f.BodyEnd = s, p.prevEnd()
 			}
 			f.End = p.prevEnd()
 			f.ScopeStart, f.ScopeEnd = d.Start, d.Start // not visible to name lookup directly
+			f.Parent = d.Parent
+			f.src = p.src
+			d.Field = f
 			_ = m
 		default:
 			p.i = save

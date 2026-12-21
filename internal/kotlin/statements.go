@@ -11,8 +11,9 @@ var controlKw = map[string]bool{"if": true, "while": true, "for": true, "when": 
 func continuesAfter(t ptok) bool {
 	if t.Kind == Op {
 		switch t.Text {
-		case ";", "!!", "++", "--", ">", "*":
-			// `>` usually closes type arguments (`as List<Int>`), `*` a star projection
+		case ";", "!!", "++", "--", ">", "*", "?":
+			// `>` usually closes type arguments (`as List<Int>`), `*` a star projection, `?` a
+			// nullable type (`as String?`): Kotlin has no `?` operator that continues a line
 			return false
 		}
 		return true
@@ -174,6 +175,7 @@ func (p *parser) parseStatement() {
 		end := p.blockEnd()
 		if len(d.Children) > 0 {
 			for _, v := range d.Children {
+				v.Annotations = d.Annotations
 				p.addLocal(v, d.End, end)
 			}
 			d.Children = nil
@@ -255,7 +257,7 @@ func (p *parser) skipExpr(stop map[string]bool) {
 			if t.Is(";") {
 				return
 			}
-			if t.NL && !continuesAfter(prev) && !continuesBefore(t) && !ctrlParen {
+			if t.NL && !continuesAfter(prev) && !continuesBefore(t) && !ctrlParen && !p.afterInfixName(t) {
 				return
 			}
 		} else if t.Kind == RParen || t.Kind == RBracket || t.Kind == RBrace || t.Kind == TemplateEnd || t.Is(";") {
@@ -277,6 +279,10 @@ func (p *parser) skipExpr(stop map[string]bool) {
 			ctrlParen = true
 		case t.Kind == LParen || t.Kind == LBracket:
 			p.skipGroup()
+		case t.Is("<") && prev.Kind == Ident && prev.End == t.Start && p.typeArgsEnd() > p.i:
+			// explicit type arguments of a call, `make<A, B.C> { ... }`: the commas inside do not
+			// end a parameter default value or an argument
+			p.i = p.typeArgsEnd() + 1
 		case t.Kind == TemplateStart:
 			p.next()
 			for !p.eof() && p.cur().Kind != TemplateEnd && !p.at("}") {
@@ -327,6 +333,82 @@ func (p *parser) skipExpr(stop map[string]bool) {
 			prev = t
 		}
 	}
+}
+
+// typeArgsEnd returns the index of the `>` closing the type argument list that starts at the
+// current `<` when the tokens up to it can only be type arguments of a call (`f<A, B.C?>(`,
+// `f<T> {`, `f<T>::`), or -1.
+func (p *parser) typeArgsEnd() int {
+	depth := 0
+	for k := p.i; k < len(p.toks) && k < p.i+64; k++ {
+		t := p.toks[k]
+		switch {
+		case t.Is("<"):
+			depth++
+		case t.Is(">"):
+			depth--
+			if depth == 0 {
+				if k+1 >= len(p.toks) {
+					return -1
+				}
+				n := p.toks[k+1]
+				if n.NL || n.Start != t.End && n.Kind != LBrace {
+					return -1
+				}
+				if n.Kind == LParen || n.Kind == LBrace || n.Is("::") || n.Is(".") || n.Is("?.") {
+					return k
+				}
+				return -1
+			}
+		case t.Kind == Ident, t.Is(","), t.Is("."), t.Is("?"), t.Is("*"), t.Is("in"), t.Is("out"),
+			t.Kind == LParen, t.Kind == RParen, t.Is("->"), t.Is(":"), t.Is("&"):
+		case t.Kind == Keyword && t.Text == "suspend":
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// afterInfixName reports whether the newline before t continues an infix call whose function
+// name ends the previous line: `fadeIn() togetherWith⏎ fadeOut()`. Kotlin allows a newline
+// after the name of an infix function. Only a name directly after a closed call, index or literal
+// is taken as infix (`a to b⏎ c` is two statements).
+func (p *parser) afterInfixName(t ptok) bool {
+	if p.i < 2 {
+		return false
+	}
+	name, before := p.toks[p.i-1], p.toks[p.i-2]
+	if name.Kind != Ident || name.NL || SoftKeywords[name.Text] || Modifiers[name.Text] {
+		return false
+	}
+	switch before.Kind {
+	case RParen:
+		// `if (c) name⏎ next()`: the name is the body of a control statement
+		depth := 0
+		for k := p.i - 2; k >= 0; k-- {
+			if p.toks[k].Kind == RParen {
+				depth++
+			} else if p.toks[k].Kind == LParen {
+				depth--
+				if depth == 0 {
+					if k > 0 && controlKw[p.toks[k-1].Text] {
+						return false
+					}
+					break
+				}
+			}
+		}
+	case RBracket, StringEnd, IntLit, FloatLit, CharLit:
+	default:
+		return false
+	}
+	switch t.Kind {
+	case Ident, LParen, IntLit, FloatLit, CharLit, StringStart:
+	default:
+		return false
+	}
+	return !SoftKeywords[t.Text] && !Modifiers[t.Text]
 }
 
 // parseControlHeader parses the parenthesized header of if/while/for/when/catch.

@@ -795,10 +795,9 @@ func (r *Resolver) bindArgs(f *File, cs callSite, fn Target, lamParam *kotlin.De
 		if p == nil || p == lamParam || p.Type == "" {
 			continue
 		}
+		// `vararg elements: T?` (listOfNotNull) binds T to the non-null argument type: unify
+		// strips the `?` the pattern already accounts for
 		pt := ParseType(p.Type).MarkParams(isP)
-		if p.HasModifier("vararg") && pt.Param {
-			pt = pt.NonNull()
-		}
 		ref, st, ok := r.certainFrom(f, sg.e, 1)
 		if !ok || st != start || ref.Static != nil || !ref.Full.Known() {
 			if p.HasModifier("vararg") {
@@ -955,6 +954,70 @@ func (r *Resolver) scopedClasses(from *File, name string) []Target {
 	v := r.scopedClassesUncached(from, name)
 	r.scoped[key] = v
 	return v
+}
+
+// scopedTypeClasses resolves a type as written in a declaration of file from (`Size`,
+// `Step.Waiting`, `okhttp3.Request.Builder`) to class declarations. A qualified type is resolved
+// segment by segment rather than by its last name, which other classes may share. nil when the
+// type cannot be pinned down.
+func (r *Resolver) scopedTypeClasses(from *File, typ string) []Target {
+	q := qualifiedTypeName(typ)
+	if q == "" {
+		return nil
+	}
+	segs := strings.Split(q, ".")
+	if len(segs) == 1 {
+		return r.scopedClasses(from, q)
+	}
+	last := segs[len(segs)-1]
+	// fully qualified (`pkg.Outer.Inner`)
+	var out []Target
+	for _, t := range r.idx.typesOf(last) {
+		if IsClassLike(t.Decl) && r.QualifiedName(t) == q {
+			out = append(out, t)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	// `Outer.Inner` with Outer as from sees it
+	cur := r.scopedClasses(from, segs[0])
+	for _, s := range segs[1:] {
+		var next []Target
+		for _, c := range cur {
+			for _, ch := range c.Decl.Children {
+				if IsClassLike(ch) && ch.Name == s {
+					next = append(next, Target{ch, c.File})
+				}
+			}
+		}
+		cur = next
+	}
+	return cur
+}
+
+// qualifiedTypeName strips annotations, `suspend`, type arguments and nullability from a type,
+// keeping its (possibly dotted) name; "" for function types.
+func qualifiedTypeName(t string) string {
+	t = strings.TrimSpace(t)
+	for strings.HasPrefix(t, "@") {
+		i := strings.IndexByte(t, ' ')
+		if i < 0 {
+			return ""
+		}
+		t = strings.TrimSpace(t[i:])
+	}
+	t = strings.TrimPrefix(t, "suspend ")
+	if strings.HasPrefix(t, "(") {
+		return ""
+	}
+	if i := strings.IndexByte(t, '<'); i >= 0 {
+		t = t[:i]
+	}
+	if i := strings.IndexAny(t, "?& ("); i >= 0 {
+		t = t[:i] // also a supertype's constructor call: `Base(x)`
+	}
+	return strings.ReplaceAll(t, "`", "")
 }
 
 type scopedKey struct {
@@ -1178,6 +1241,11 @@ func (r *Resolver) bindLambdaRet(f *File, cs callSite, fn Target, tps map[string
 		if rt := ParseType(d.Type).MarkParams(r.paramNamer(d)); !mentionsParam(rt, retName) {
 			return
 		}
+		if pt.Func.Recv != nil && mentionsParam(*pt.Func.Recv, retName) {
+			// builder inference (`flow(block: suspend FlowCollector<T>.() -> Unit): Flow<T>`):
+			// T comes from the `emit` calls inside, not from the lambda's result
+			return
+		}
 	}
 	if _, ok := bind[retName]; ok {
 		return
@@ -1222,7 +1290,12 @@ func (r *Resolver) bindLambdaRet(f *File, cs callSite, fn Target, tps map[string
 	if !ok || ref.Static != nil || !ref.Full.Known() || ref.Full.Name == "Nothing" {
 		return
 	}
-	bind[retName] = ref.Full
+	v := ref.Full
+	if pt.Func.Ret.Param && pt.Func.Ret.Name == retName && pt.Func.Ret.Nullable {
+		// `transform: (T) -> R?` (mapNotNull): a lambda result of `User?` binds R to `User`
+		v.Nullable = false
+	}
+	bind[retName] = v
 }
 
 // mentionsParam reports whether the type parameter name occurs in t.

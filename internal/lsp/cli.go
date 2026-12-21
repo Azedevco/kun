@@ -6,6 +6,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/Azedevco/KotlineLSP/internal/analysis"
 	"github.com/Azedevco/KotlineLSP/internal/deps"
@@ -15,21 +18,43 @@ import (
 var sevNames = map[int]string{SevError: "error", SevWarning: "warning", SevInfo: "info", SevHint: "hint"}
 
 // CheckFiles prints diagnostics for files (directories are scanned recursively).
-// Returns 1 if any error was found.
+// Returns 1 if any error was found. Inside a Gradle project the whole project (generated sources
+// included) is indexed, whatever subset of it is checked, so that the result for a file does not
+// depend on which paths were named.
 func CheckFiles(paths []string, out io.Writer) int {
 	s := NewServer(nil, io.Discard, log.New(io.Discard, "", 0))
+	logf := func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "kotlin-lsp: "+format+"\n", args...)
+	}
+	root := ""
+	if len(paths) > 0 {
+		root = deps.FindRoot(paths[0])
+		if root == "" {
+			if st, err := os.Stat(paths[0]); err == nil && !st.IsDir() {
+				root = deps.FindRoot(filepath.Dir(paths[0]))
+			}
+		}
+	}
+	if root != "" {
+		s.ws.LoadDir(root, 1<<30)
+	}
 	var files []*analysis.File
+	var dirs []string
 	for _, p := range paths {
 		st, err := os.Stat(p)
 		if err != nil {
 			fmt.Fprintln(out, err)
 			return 2
 		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			abs = p
+		}
 		if st.IsDir() {
-			if abs, err := filepath.Abs(p); err == nil {
-				p = abs
+			if root == "" || !within(abs, root) {
+				s.ws.LoadDir(abs, 1<<30)
 			}
-			s.ws.LoadDir(p, 1<<30)
+			dirs = append(dirs, abs)
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -37,16 +62,29 @@ func CheckFiles(paths []string, out io.Writer) int {
 			fmt.Fprintln(out, err)
 			return 2
 		}
-		abs, _ := filepath.Abs(p)
 		files = append(files, s.ws.Update(text.New(analysis.PathToURI(abs), 0, string(data)), false))
 	}
-	if len(files) == 0 {
+	if len(dirs) > 0 {
+		for _, f := range s.ws.Files() {
+			path := analysis.URIToPath(f.URI)
+			for _, d := range dirs {
+				if within(path, d) {
+					files = append(files, f)
+					break
+				}
+			}
+		}
+	} else if len(paths) == 0 {
 		files = s.ws.Files()
 	}
 	if len(paths) > 0 {
-		s.loadLibrariesSync(paths[0], func(format string, args ...any) {
-			fmt.Fprintf(os.Stderr, "kotlin-lsp: "+format+"\n", args...)
-		})
+		if root == "" {
+			logf("%s is not inside a Gradle project: library-dependent checks (unresolved references, types, null safety) are off", paths[0])
+			if sub := gradleProjectsBelow(paths[0], 3); len(sub) > 0 {
+				logf("Gradle projects below it: %s (check those directories for full diagnostics)", strings.Join(sub, ", "))
+			}
+		}
+		s.loadLibrariesSync(paths[0], logf)
 	}
 	code := 0
 	for _, f := range files {
@@ -64,6 +102,44 @@ func CheckFiles(paths []string, out io.Writer) int {
 		}
 	}
 	return code
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// gradleProjectsBelow lists directories under dir (to the given depth) holding a Gradle settings
+// file, skipping build output and dependency folders.
+func gradleProjectsBelow(dir string, depth int) []string {
+	var out []string
+	var walk func(d string, n int)
+	walk = func(d string, n int) {
+		if n > depth {
+			return
+		}
+		ents, err := os.ReadDir(d)
+		if err != nil {
+			return
+		}
+		for _, e := range ents {
+			if !e.IsDir() {
+				if n > 0 && (e.Name() == "settings.gradle.kts" || e.Name() == "settings.gradle") {
+					out = append(out, d)
+				}
+				continue
+			}
+			switch name := e.Name(); {
+			case strings.HasPrefix(name, "."), name == "build", name == "node_modules":
+				continue
+			}
+			walk(filepath.Join(d, e.Name()), n+1)
+		}
+	}
+	walk(dir, 0)
+	sort.Strings(out)
+	return out
 }
 
 // SyncDeps resolves and downloads the libraries of the Gradle project containing args[0]
@@ -97,17 +173,53 @@ func SyncDeps(args []string, out io.Writer) int {
 	return 0
 }
 
-// FormatFiles formats files in place.
-func FormatFiles(paths []string, errOut io.Writer) int {
+// FormatFiles formats files in place. The indentation is `--indent N` (spaces) or `--tabs` when
+// given, else what the files' .editorconfig says, else 4 spaces (the Kotlin coding conventions).
+func FormatFiles(args []string, errOut io.Writer) int {
 	code := 0
+	forced := ""
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--tabs":
+			forced = "\t"
+		case a == "--indent" || strings.HasPrefix(a, "--indent="):
+			v, ok := strings.CutPrefix(a, "--indent=")
+			if !ok {
+				if i+1 >= len(args) {
+					fmt.Fprintln(errOut, "kotlin-lsp fmt: --indent needs a number of spaces")
+					return 2
+				}
+				i++
+				v = args[i]
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 16 {
+				fmt.Fprintln(errOut, "kotlin-lsp fmt: bad --indent "+v)
+				return 2
+			}
+			forced = strings.Repeat(" ", n)
+		default:
+			paths = append(paths, a)
+		}
+	}
 	for _, p := range paths {
+		unit := forced
+		if unit == "" {
+			if u, ok := editorConfigIndent(p); ok {
+				unit = u
+			} else {
+				unit = "    "
+			}
+		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			fmt.Fprintln(errOut, err)
 			code = 2
 			continue
 		}
-		out := Format(string(data), "    ", 0, 1<<30)
+		out := Format(string(data), unit, 0, 1<<30)
 		if out != string(data) {
 			if err := os.WriteFile(p, []byte(out), 0o644); err != nil {
 				fmt.Fprintln(errOut, err)

@@ -42,6 +42,7 @@ func (s *Server) diagnostics(f *analysis.File) []Diagnostic {
 	}
 	// semantic checks are noisy on broken files; still run them, they are conservative
 	out = append(out, s.importDiagnostics(f)...)
+	out = append(out, s.platformImportDiagnostics(f)...)
 	out = append(out, s.redeclarations(f)...)
 	out = append(out, s.localDiagnostics(f)...)
 	out = append(out, s.unresolvedDiagnostics(f)...)
@@ -57,6 +58,37 @@ func (s *Server) diagnostics(f *analysis.File) []Diagnostic {
 		}
 		return a.Character < b.Character
 	})
+	return out
+}
+
+// libsFor reports whether the library-dependent checks may run on f: the libraries are indexed
+// and describe f's API (not so in a KMP source set compiled only for iOS, JS, ...).
+func (s *Server) libsFor(f *analysis.File) bool {
+	return s.libsReady && s.ws.PlatformLibsApply(f)
+}
+
+// platformImportDiagnostics reports imports of the JVM/Android platform API (java.*, android.*)
+// in a KMP source set that is also compiled for a non-JVM target, where they cannot resolve.
+func (s *Server) platformImportDiagnostics(f *analysis.File) []Diagnostic {
+	if strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) || !s.ws.PlatformAPIHidden(f) {
+		return nil
+	}
+	var out []Diagnostic
+	for _, im := range f.AST.Imports {
+		root := im.Path
+		if i := strings.IndexByte(root, '.'); i >= 0 {
+			root = root[:i]
+		}
+		if !analysis.PlatformImport(im.Path) {
+			continue
+		}
+		start := im.Start
+		if k := strings.Index(f.Doc.Text[im.Start:im.End], root); k >= 0 {
+			start = im.Start + k
+		}
+		out = append(out, Diagnostic{Range: f.Doc.Range(start, start+len(root)), Severity: SevError, Source: "kotlin",
+			Code: "UNRESOLVED_REFERENCE", Message: "Unresolved reference '" + root + "'."})
+	}
 	return out
 }
 
@@ -267,9 +299,13 @@ func (s *Server) localDiagnostics(f *analysis.File) []Diagnostic {
 			}
 		}
 	}
+	fileSuppressed := suppresses(f.AST.Annotations, "UNUSED_VARIABLE")
 	f.AST.Walk(func(d *kotlin.Decl) bool {
 		for _, l := range d.Locals {
 			if l.Kind != kotlin.KindLocalVariable || l.Implicit || l.Name == "_" || usedLocals[l] || l.NameEnd <= l.NameStart || l.Delegated {
+				continue
+			}
+			if fileSuppressed || suppressedAt(l, d, "UNUSED_VARIABLE") {
 				continue
 			}
 			if strings.HasPrefix(l.Initializer, "for:") || strings.HasPrefix(l.Initializer, "catch:") {
@@ -288,7 +324,7 @@ func (s *Server) localDiagnostics(f *analysis.File) []Diagnostic {
 // libraries (the Kotlin stdlib at least) to be indexed, and is conservative:
 // anything the analysis cannot fully see is assumed to be fine.
 func (s *Server) unresolvedDiagnostics(f *analysis.File) []Diagnostic {
-	if !s.libsReady || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
+	if !s.libsFor(f) || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
 		return nil
 	}
 	var out []Diagnostic
@@ -361,6 +397,11 @@ func (s *Server) callDiagnostics(f *analysis.File) []Diagnostic {
 	if s.libsReady {
 		checks = r.CallChecks
 	}
+	if !s.ws.PlatformLibsApply(f) {
+		// a KMP source set for non-JVM targets: the indexed (JVM) libraries are not its API, so
+		// even a capitalized callee may be a library class with other constructors there
+		return nil
+	}
 	for _, p := range checks(f) {
 		d := Diagnostic{Range: f.Doc.Range(p.Start, p.End), Severity: SevError, Source: "kotlin", Code: p.Code, Message: p.Message}
 		if len(p.Data) > 0 {
@@ -374,7 +415,7 @@ func (s *Server) callDiagnostics(f *analysis.File) []Diagnostic {
 // optInDiagnostics reports uses of experimental APIs (declarations marked with an @RequiresOptIn
 // annotation) without opt-in. It waits until the build's project-wide opt-ins are known.
 func (s *Server) optInDiagnostics(f *analysis.File) []Diagnostic {
-	if !s.optInKnown || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
+	if !s.optInKnown || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) || !s.ws.PlatformLibsApply(f) {
 		return nil
 	}
 	var out []Diagnostic
@@ -392,7 +433,7 @@ func (s *Server) optInDiagnostics(f *analysis.File) []Diagnostic {
 
 // delegateDiagnostics reports delegated properties whose delegate lacks getValue/setValue.
 func (s *Server) delegateDiagnostics(f *analysis.File) []Diagnostic {
-	if !s.libsReady || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
+	if !s.libsFor(f) || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
 		return nil
 	}
 	var out []Diagnostic
@@ -405,7 +446,7 @@ func (s *Server) delegateDiagnostics(f *analysis.File) []Diagnostic {
 
 // whenClassDiagnostics reports when-branch conditions that name a class where `is Class` is meant.
 func (s *Server) whenClassDiagnostics(f *analysis.File) []Diagnostic {
-	if !s.libsReady || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
+	if !s.libsFor(f) || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
 		return nil
 	}
 	var out []Diagnostic
@@ -414,4 +455,39 @@ func (s *Server) whenClassDiagnostics(f *analysis.File) []Diagnostic {
 			Data: map[string]string{"className": p.Name}})
 	}
 	return out
+}
+
+// suppresses reports whether one of annos is a `@Suppress`/`@SuppressWarnings` naming code
+// (or IntelliJ's broader "unused" for the UNUSED_* warnings).
+func suppresses(annos []string, code string) bool {
+	for _, a := range annos {
+		a = strings.TrimPrefix(a, "@")
+		if i := strings.Index(a, ":"); i >= 0 && i < strings.Index(a+"(", "(") {
+			a = a[i+1:] // use-site target: @file:Suppress(...)
+		}
+		name, args, _ := strings.Cut(a, "(")
+		name = name[strings.LastIndex(name, ".")+1:]
+		if name != "Suppress" && name != "SuppressWarnings" {
+			continue
+		}
+		if strings.Contains(args, `"`+code+`"`) ||
+			strings.HasPrefix(code, "UNUSED_") && strings.Contains(args, `"unused"`) {
+			return true
+		}
+	}
+	return false
+}
+
+// suppressedAt reports whether code is suppressed on the local l or on any declaration
+// enclosing it (starting at its owner d).
+func suppressedAt(l, d *kotlin.Decl, code string) bool {
+	if suppresses(l.Annotations, code) {
+		return true
+	}
+	for p := d; p != nil; p = p.Parent {
+		if suppresses(p.Annotations, code) {
+			return true
+		}
+	}
+	return false
 }

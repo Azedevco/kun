@@ -164,7 +164,7 @@ func (r *Resolver) LookupType(from *File, name string) []Target {
 	if name == "" {
 		return nil
 	}
-	ts := r.idx.typesOf(name)
+	ts := r.visibleFrom(from, r.idx.typesOf(name))
 	// a class declared inside a function body is nameable only from its own file; when some other
 	// declaration shares the name, which one is meant depends on the use site: all of them
 	local := false
@@ -194,9 +194,14 @@ func (r *Resolver) LookupType(from *File, name string) []Target {
 	}
 	// rank: same file, same package, imported, builtins, others
 	pkg := r.W.PackageOf(from)
-	var same, pkgs, imported, builtin, defaults, other []Target
+	var same, pkgs, imported, builtin, defaults, other, nested []Target
 	for _, t := range ts {
+		// a nested class is nameable by its simple name only inside its outer class (and
+		// subclasses) or when imported by name; where that is depends on the use site
+		isNested := t.Decl.Parent != nil && IsClassLike(t.Decl.Parent) && !r.importsByName(from, t)
 		switch {
+		case isNested && (t.File == from || r.W.PackageOf(t.File) == pkg):
+			nested = append(nested, t)
 		case t.File == from:
 			same = append(same, t)
 		case r.W.PackageOf(t.File) == pkg:
@@ -212,12 +217,28 @@ func (r *Resolver) LookupType(from *File, name string) []Target {
 		}
 	}
 	// the standard library's own declarations (when indexed) are complete; the bundled stubs are not
-	for _, group := range [][]Target{same, pkgs, imported, defaults, builtin, other} {
+	for _, group := range [][]Target{same, pkgs, imported, defaults, builtin} {
 		if len(group) > 0 {
-			return r.followAliases(group)
+			// with a nested class of that name nearby, either may be meant
+			return r.followAliases(append(group, nested...))
 		}
 	}
-	return nil
+	if len(nested) > 0 {
+		return r.followAliases(nested)
+	}
+	return r.followAliases(other)
+}
+
+// importsByName reports whether from imports the declaration t by its own name (`import
+// a.Outer.Inner`), not just its package.
+func (r *Resolver) importsByName(from *File, t Target) bool {
+	q := r.QualifiedName(t)
+	for _, im := range from.AST.Imports {
+		if !im.Star && im.Path == q || im.Star && t.Decl.Parent != nil && im.Path+"."+t.Decl.Name == q {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Resolver) followAliases(ts []Target) []Target {
@@ -304,6 +325,21 @@ func (r *Resolver) Members(t Target) []Target {
 			walk(Target{t.Decl.Parent, t.File}, depth+1)
 		}
 		for _, s := range supers {
+			if strings.Contains(qualifiedTypeName(s), ".") {
+				// `WorkRequest.Builder<…>`: resolve the qualified name, not just `Builder`
+				var q []Target
+				for _, st := range r.scopedTypeClasses(t.File, s) {
+					if st.Decl != t.Decl {
+						q = append(q, st)
+					}
+				}
+				if len(q) > 0 {
+					for _, st := range q {
+						walk(st, depth+1)
+					}
+					continue
+				}
+			}
 			sts := r.LookupType(t.File, BaseType(s))
 			for _, st := range sts {
 				if seen[st.Decl] && st.Decl != t.Decl {
@@ -381,6 +417,33 @@ func (r *Resolver) StaticMembers(t Target) []Target {
 			out = append(out, Target{synthetic(n, t.Decl), t.File})
 		}
 	}
+	if r.W.IsLibrary(t.File) {
+		// Java statics (stubbed as companion members) are reachable through a subclass or an
+		// implementing class: `FrameLayout.LayoutParams.WRAP_CONTENT`, `AlertDialog.BUTTON_POSITIVE`
+		out = append(out, r.inheritedStatics(t, 0, map[*kotlin.Decl]bool{t.Decl: true})...)
+	}
+	return out
+}
+
+func (r *Resolver) inheritedStatics(t Target, depth int, seen map[*kotlin.Decl]bool) []Target {
+	if depth > maxDepth {
+		return nil
+	}
+	var out []Target
+	for _, s := range t.Decl.Supertypes {
+		for _, c := range r.scopedTypeClasses(t.File, s) {
+			if seen[c.Decl] || !r.W.IsLibrary(c.File) {
+				continue
+			}
+			seen[c.Decl] = true
+			for _, ch := range c.Decl.Children {
+				if ch.Kind == kotlin.KindObject && ch.HasModifier("companion") {
+					out = append(out, r.Members(Target{ch, c.File})...)
+				}
+			}
+			out = append(out, r.inheritedStatics(c, depth+1, seen)...)
+		}
+	}
 	return out
 }
 
@@ -427,7 +490,7 @@ func (r *Resolver) Extensions(from *File, typeName string, name string) []Target
 		}
 	}
 	if name != "" {
-		for _, t := range r.idx.extsOf(name) {
+		for _, t := range r.visibleFrom(from, r.idx.extsOf(name)) {
 			consider(t)
 		}
 		return out
@@ -804,7 +867,11 @@ func (r *Resolver) MemberLookup(f *File, recv TypeRef, name string) []Target {
 		}
 	}
 	if recv.Name != "" {
-		for _, ct := range r.LookupType(f, recv.Name) {
+		cts := recv.Scoped // the type as its declaring file sees it: simple names are ambiguous
+		if len(cts) == 0 {
+			cts = r.LookupType(f, recv.Name)
+		}
+		for _, ct := range cts {
 			if !IsClassLike(ct.Decl) {
 				continue
 			}
@@ -815,6 +882,12 @@ func (r *Resolver) MemberLookup(f *File, recv TypeRef, name string) []Target {
 			}
 			if len(out) > 0 {
 				return out
+			}
+		}
+		// data class `copy`/`componentN`, enum `name`/`ordinal`
+		if len(cts) == 1 && IsClassLike(cts[0].Decl) {
+			if syn := r.syntheticOf(cts[0], name); len(syn) > 0 {
+				return syn
 			}
 		}
 		out = r.Extensions(f, recv.Name, name)
@@ -979,7 +1052,7 @@ func (r *Resolver) lookupTopLevel(f *File, name string) []Target {
 		if i := strings.LastIndexByte(im.Path, '.'); i >= 0 {
 			pkg = im.Path[:i]
 		}
-		out = append(out, r.idx.topLevelOf(pkg, orig)...)
+		out = append(out, r.visibleFrom(f, r.idx.topLevelOf(pkg, orig))...)
 		if len(out) == 0 {
 			// nested class import: a.b.Outer.Inner
 			for _, t := range r.idx.declTypes(orig) {
@@ -996,7 +1069,7 @@ func (r *Resolver) lookupTopLevel(f *File, name string) []Target {
 		}
 	}
 	pkg := r.W.PackageOf(f)
-	for _, t := range r.idx.topLevelOf(pkg, name) {
+	for _, t := range r.visibleFrom(f, r.idx.topLevelOf(pkg, name)) {
 		if t.File != f {
 			out = append(out, t)
 		}
@@ -1006,14 +1079,14 @@ func (r *Resolver) lookupTopLevel(f *File, name string) []Target {
 	}
 	for _, im := range f.AST.Imports {
 		if im.Star {
-			out = append(out, r.idx.topLevelOf(im.Path, name)...)
+			out = append(out, r.visibleFrom(f, r.idx.topLevelOf(im.Path, name))...)
 		}
 	}
 	if len(out) > 0 {
 		return out
 	}
 	for _, p := range DefaultImports {
-		for _, t := range r.idx.topLevelOf(p, name) {
+		for _, t := range r.visibleFrom(f, r.idx.topLevelOf(p, name)) {
 			if t.Decl.Receiver == "" {
 				out = append(out, t)
 			}
@@ -1103,7 +1176,7 @@ func (r *Resolver) Visible(f *File, off int) []Target {
 			if !starred[p] {
 				continue
 			}
-			for _, t := range ts {
+			for _, t := range r.visibleFrom(f, ts) {
 				if t.Decl.Receiver == "" {
 					add(t)
 				}
@@ -1227,7 +1300,7 @@ func (r *Resolver) QualifiedName(t Target) string {
 	return strings.Join(parts, ".")
 }
 
-// smartCastTypes collects types from `is T`, `!is T` and `as T` occurring before code token j
+// smartCastTypes collects types from `is T`, `!is T`, `as T` and `as? T` occurring before code token j
 // within the same top-level declaration (best-effort smart cast support).
 func (r *Resolver) smartCastTypes(f *File, j int) []string {
 	code := f.Code()
@@ -1250,7 +1323,8 @@ func (r *Resolver) smartCastTypes(f *File, j int) []string {
 				}
 			}
 		}
-		if t.Kind == kotlin.Keyword && (t.Text == "is" || t.Text == "as" || t.Text == "as?") && k+1 < len(code) {
+		// `!is T` counts too: after `if (x !is T) return` (or continue/throw) x is a T
+		if (t.Kind == kotlin.Keyword || t.Kind == kotlin.Op) && (t.Text == "is" || t.Text == "!is" || t.Text == "as" || t.Text == "as?") && k+1 < len(code) {
 			// collect dotted type name
 			var b strings.Builder
 			for m := k + 1; m < len(code) && m < k+20; m++ {
