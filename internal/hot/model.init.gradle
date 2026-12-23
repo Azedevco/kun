@@ -1,0 +1,56 @@
+// Written by kun next to its cache, never into the project. It adds one task to the
+// app module that writes down what the debug build passes to the Kotlin compiler and to D8,
+// after the tasks themselves have resolved it. Everything internal is reached by name, so
+// that a plugin version that differs only makes the task fail (Gradle compiles then).
+import groovy.json.JsonOutput
+
+def appPath = System.getenv('KUN_MODULE')
+def outFile = System.getenv('KUN_MODEL')
+
+def files = { v -> v == null ? [] : v.files.collect { it.absolutePath } }
+
+def superclassNamed = { Class c, String name ->
+    while (c != null && c.name != name) c = c.superclass
+    c
+}
+
+gradle.projectsEvaluated {
+    if (gradle.parent != null) return // an included build has no such app
+    def app = gradle.rootProject.project(appPath)
+    app.tasks.register('kunModel') { t ->
+        t.dependsOn(['dexBuilderDebug', 'mergeLibDexDebug'].findAll { app.tasks.names.contains(it) })
+        t.outputs.upToDateWhen { false }
+        t.doLast {
+            def m = [tasks: [], kotlin: []]
+            gradle.taskGraph.allTasks.each { k ->
+                m.tasks << [project: k.project.projectDir.absolutePath, path: k.path, type: k.class.simpleName.replaceAll(/_Decorated$/, '')]
+                def c = superclassNamed(k.class, 'org.jetbrains.kotlin.gradle.tasks.KotlinCompile')
+                if (c == null) return
+                def l = c.classLoader
+                def ctx = l.loadClass('org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducer$CreateCompilerArgumentsContext').getField('Companion').get(null).getDefault()
+                def toList = l.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils').getMethod('convertArgumentsToStringList', l.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments'))
+                def classpath = c.methods.find { it.name.startsWith('getDefaultCompilerClasspath') }.invoke(k)
+                m.kotlin << [
+                    task: k.path, project: k.project.projectDir.absolutePath,
+                    args: toList.invoke(null, k.createCompilerArguments(ctx)),
+                    sources: files(k.sources), java: files(k.javaSources),
+                    destination: k.destinationDirectory.get().asFile.absolutePath,
+                    compiler: files(classpath),
+                ]
+            }
+            def d = app.tasks.getByName('dexBuilderDebug')
+            def p = d.dexParams
+            def flag = { String name -> p.hasProperty(name) ? p[name].getOrElse(false) : false }
+            m.dex = [
+                minApi: p.minSdkVersion.get(), debuggable: flag('debuggable'), desugaring: flag('withDesugaring'),
+                apiModeling: flag('enableApiModeling'), noOpGlobals: flag('useNoOpGlobalSyntheticsConsumer'),
+                bootclasspath: files(p.desugarBootclasspath), classpath: files(p.desugarClasspath),
+                libConfig: p.hasProperty('desugarLibConfigFiles') ? files(p.desugarLibConfigFiles) : [],
+            ]
+            // the D8 inside AGP, not the one of the SDK
+            m.d8 = new File(d.class.classLoader.loadClass('com.android.tools.r8.D8').protectionDomain.codeSource.location.toURI()).absolutePath
+            m.projectClasses = files(d.projectClasses)
+            new File(outFile).setText(JsonOutput.toJson(m), 'UTF-8')
+        }
+    }
+}

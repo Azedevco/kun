@@ -1,0 +1,2 @@
+# The templates are embedded byte for byte: no line-ending conversion on checkout.
+templates/** -text

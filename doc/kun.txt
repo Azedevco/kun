@@ -1,0 +1,124 @@
+*kun.txt*	Kotlin app development with instant reload
+
+kun builds and runs your app, shows the device with scrcpy and applies every
+saved file to the running app. This plugin starts it from Neovim, puts compile
+errors into the diagnostics and sets up the language server.
+
+Needs Neovim 0.10 or newer and the `kun` program (`:checkhealth kun`).
+
+1. Install		|kun-install|
+2. Commands		|kun-commands|
+3. Keys			|kun-keys|
+4. Options		|kun-options|
+5. Language server	|kun-lsp|
+6. Status line		|kun-statusline|
+
+==============================================================================
+1. Install						*kun-install*
+
+The plugin is in the root of the kun repository, so the folder of your clone is
+the plugin. With lazy.nvim: >lua
+
+	{ dir = "~/src/kun", name = "kun", opts = {} }
+<
+Without a plugin manager: >lua
+
+	vim.opt.rtp:append(vim.fn.expand("~/src/kun"))
+<
+and run `:helptags ~/src/kun/doc` once. A call to `require("kun").setup()` is
+only needed to change |kun-options|.
+
+==============================================================================
+2. Commands						*kun-commands* *:Kun*
+
+:Kun dev [ARGS]		Start `kun dev` for the project of the current file:
+			build, install, start, show the device, and apply every
+			save. ARGS are those of `kun dev`, e.g.
+			`--device emulator-5554`, `--module app`, `--no-mirror`.
+			A plain `:Kun` does the same.
+:Kun apply		Compile and apply now.
+:Kun restart		Apply and recreate the activity.
+:Kun reinstall		Full install and start.
+:Kun mirror [on|off]	The device window.
+:Kun logcat [on|off]	The log of the app, in the log buffer.
+:Kun stop		End the session.
+:Kun log		Open the log buffer: results, the output of Gradle and
+			the compiler, the log of the app.
+
+Saving is enough: kun watches the files itself, the plugin adds no autocommand
+to write. The session ends with Neovim.
+
+`apply`, `restart`, `reinstall` and `stop` also work for a session that runs in
+a terminal; the errors of that command then show up here. What such a session
+does by itself after a save is shown in its terminal only, so to get the errors
+of every save in Neovim start it with `:Kun dev`. `mirror` and `logcat` need a
+session of this Neovim.
+
+Errors of the last build are diagnostics in the namespace "kun" (next to, not
+mixed with, those of the language server) and a quickfix list titled "kun"; use
+|]d|, |:cnext| and so on. Both are cleared when the build succeeds. Your other
+quickfix lists are kept, see |:colder|.
+
+==============================================================================
+3. Keys							*kun-keys*
+
+The plugin maps nothing. Suggestions: >lua
+
+	vim.keymap.set("n", "<leader>kk", "<cmd>Kun dev<cr>")
+	vim.keymap.set("n", "<leader>ka", "<cmd>Kun apply<cr>")
+	vim.keymap.set("n", "<leader>kr", "<cmd>Kun restart<cr>")
+	vim.keymap.set("n", "<leader>kl", "<cmd>Kun log<cr>")
+	vim.keymap.set("n", "<leader>kc", "<cmd>Kun logcat<cr>")
+	vim.keymap.set("n", "<leader>km", "<cmd>Kun mirror<cr>")
+	vim.keymap.set("n", "<leader>kq", "<cmd>Kun stop<cr>")
+<
+
+==============================================================================
+4. Options						*kun-options*
+
+Pass them to `require("kun").setup{}`, or set `vim.g.kun` to a table before the
+plugin loads. These are the defaults: >lua
+
+	require("kun").setup({
+	  cmd = "kun",            -- name or path, or a list of words
+	  args = {},              -- added to `kun dev`, e.g. { "--no-mirror" }
+	  lsp = true,             -- start `kun lsp` for Kotlin files
+	  quickfix = true,        -- compile errors also in a quickfix list
+	  open_quickfix = false,  -- open it on errors, close it when fixed
+	  notify = "errors",      -- "all", "errors" or "none"
+	  log_lines = 5000,       -- kept in the log buffer
+	})
+<
+
+==============================================================================
+5. Language server					*kun-lsp*
+
+`kun lsp` (KotlineLSP, built into kun) is started for Kotlin files as the
+client "kun". The mappings are those of Neovim: |lsp-defaults|. It needs no
+JVM; it is not a compiler, so some errors appear only after a save, from kun.
+
+To use another Kotlin language server, such as kotlin-lsp or
+kotlin-language-server, you need to do nothing: kun's detaches as soon as
+another client whose name or program contains "kotlin" attaches. To not start
+it at all: >lua
+
+	require("kun").setup({ lsp = false })
+<
+Settings can be added with |vim.lsp.config()| under the name "kun" (0.11 and
+newer).
+
+==============================================================================
+6. Status line						*kun-statusline*
+
+`require("kun").statusline()` returns a short text such as "kun: compiling",
+"kun: 2 errors" or "kun: swapped 0.8s", and "" without a session. >lua
+
+	vim.o.statusline = "%f %m %= %{v:lua.require'kun'.statusline()} %l:%c"
+<
+With lualine: >lua
+
+	sections = { lualine_x = { function() return require("kun").statusline() end } }
+<
+When it changes, the |User| autocommand "KunStatus" runs.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
