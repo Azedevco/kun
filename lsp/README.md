@@ -110,10 +110,10 @@ library stubs.
 ## Install and build
 
 ```sh
-git clone <this repository> && cd KotlineLSP
-go build -o kotlin-lsp ./cmd/kotlin-lsp
+git clone https://github.com/Azedevco/kun && cd kun
+go build -o kotlin-lsp ./lsp/cmd/kotlin-lsp
 # or
-go install github.com/Azedevco/KotlineLSP/cmd/kotlin-lsp@latest
+go install github.com/Azedevco/kun/lsp/cmd/kotlin-lsp@latest
 ```
 
 Put the resulting `kotlin-lsp` binary on your `PATH`. Run the tests with `go test ./...`.
@@ -581,6 +581,7 @@ kotlinx.serialization (1727 files) parse with zero false syntax errors in about 
 
 ```
 cmd/kotlin-lsp      entry point, CLI
+server              public Go package: the command line, formatting and checking for other programs
 internal/jsonrpc    Content-Length framing, JSON-RPC 2.0
 internal/text       documents, UTF-16 <-> byte offsets, incremental changes
 internal/kotlin     lexer (string template modes), error-tolerant recursive-descent parser, AST
@@ -595,6 +596,20 @@ internal/lsp        server, diagnostics, completion, semantic tokens, formatter,
 
 The parser is error-tolerant: half-typed code always parses while editing. The test suite parses
 **every prefix** of real files (no panics, no infinite loops).
+
+### Embedding in another Go program
+
+The packages under `internal/` cannot be imported from other modules; `server` can:
+
+```go
+import "github.com/Azedevco/kun/lsp/server"
+
+// everything the kotlin-lsp binary does: LSP over stdio, check, fmt, deps, --version ...
+os.Exit(server.Main("kotlin-lsp", os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+
+formatted := server.Format(path, src)               // honours .editorconfig
+diagnostics, err := server.Check([]string{dir}, nil) // same result as `kotlin-lsp check dir`
+```
 
 ## Limitations (summary)
 

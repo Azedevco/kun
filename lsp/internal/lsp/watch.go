@@ -3,7 +3,7 @@ package lsp
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
 )
 
 // ---- watched files ----

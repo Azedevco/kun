@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/server"
 	"github.com/Azedevco/kun/internal/session"
+	"github.com/Azedevco/kun/lsp/server"
 )
 
 // command describes a command for the parser, the help and the shell completion.

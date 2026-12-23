@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/deps"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 func writeTree(t *testing.T, files map[string]string) string {

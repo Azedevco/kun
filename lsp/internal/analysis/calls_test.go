@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // callProblems checks the last of the given sources (the others only declare things).

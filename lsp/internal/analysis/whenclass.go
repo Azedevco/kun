@@ -3,7 +3,7 @@ package analysis
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // CodeNoCompanion is Kotlin's NO_COMPANION_OBJECT: a class name used as a value.

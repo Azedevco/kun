@@ -5,10 +5,10 @@ import (
 	"log"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/deps"
-	"github.com/Azedevco/KotlineLSP/internal/library"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/library"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // With the JDK's java.base indexed, java.lang/java.util names resolve and typos are reported.

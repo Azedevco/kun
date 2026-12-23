@@ -28,7 +28,7 @@ Priority: **P0** first release, **P1** soon after, **P2** nice to have.
 - [x] P0 2.1 Rename kotlin-hot to kun: binary, module, docs, socket and cache paths
 - [x] P0 2.2 `kun dev`: build, install, mirror, reload on save
 - [x] P0 2.3 `kun new`: interactive and with flags
-- [x] P0 2.4 `kun lsp`: the KotlineLSP server built in; KotlineLSP stays usable on its own
+- [x] P0 2.4 `kun lsp`: the KotlineLSP server built in; its source is in `lsp/`, which still builds `kotlin-lsp` on its own
 - [x] P0 2.5 `kun build`, `kun run`, `kun test`, `kun install`, `kun clean` with readable errors
 - [x] P0 2.6 `kun doctor`: checks JDK, SDK, adb, scrcpy, device, project
 - [x] P0 2.7 `kun devices`, `kun emulator`

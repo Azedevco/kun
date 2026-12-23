@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Azedevco/KotlineLSP/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/deps"
 )
 
 // indexVersion invalidates cached indexes when the extractor changes.

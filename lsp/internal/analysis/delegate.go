@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // Delegated-property checks (DELEGATE_SPECIAL_FUNCTION_MISSING): `val x by expr` needs an operator

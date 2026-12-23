@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 func diagsOf(src string) []Diagnostic {
@@ -243,13 +243,13 @@ func TestFormatEditorConfig(t *testing.T) {
 	src := "class A {\n  fun f() {\n    g()\n  }\n}\n"
 	kt := filepath.Join(dir, "src", "A.kt")
 	write(kt, src)
-	if code := FormatFiles([]string{kt}, io.Discard); code != 0 {
+	if code := FormatFiles("kotlin-lsp", []string{kt}, io.Discard); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	if got, _ := os.ReadFile(kt); string(got) != src {
 		t.Errorf("2-space .editorconfig not honoured:\n%s", got)
 	}
-	if code := FormatFiles([]string{"--indent", "4", kt}, io.Discard); code != 0 {
+	if code := FormatFiles("kotlin-lsp", []string{"--indent", "4", kt}, io.Discard); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	if got, _ := os.ReadFile(kt); string(got) != "class A {\n    fun f() {\n        g()\n    }\n}\n" {

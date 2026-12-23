@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Azedevco/KotlineLSP/internal/jsonrpc"
+	"github.com/Azedevco/kun/lsp/internal/jsonrpc"
 )
 
 type client struct {

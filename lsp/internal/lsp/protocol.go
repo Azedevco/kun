@@ -1,6 +1,6 @@
 package lsp
 
-import "github.com/Azedevco/KotlineLSP/internal/text"
+import "github.com/Azedevco/kun/lsp/internal/text"
 
 // Subset of LSP 3.17 types used by the server.
 

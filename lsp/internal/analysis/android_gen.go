@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // Construction of the synthetic declarations modelled from an androidScan.

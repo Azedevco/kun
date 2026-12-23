@@ -3,8 +3,8 @@ package lsp
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // Format re-indents Kotlin source following the Kotlin coding conventions:

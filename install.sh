@@ -60,12 +60,6 @@ command -v go >/dev/null 2>&1 || {
 	echo "install.sh: Go 1.24 or newer is needed to build kun: https://go.dev/dl/" >&2
 	exit 1
 }
-[ -f "$src/../KotlineLSP/go.mod" ] || {
-	echo "install.sh: the language server has to lie next to this folder:" >&2
-	echo "  git clone https://github.com/Azedevco/KotlineLSP \"$src/../KotlineLSP\"" >&2
-	exit 1
-}
-
 tmp=$(mktemp -d)
 trap 'rm -rf -- "${tmp:?}"' EXIT
 trap 'exit 130' INT TERM

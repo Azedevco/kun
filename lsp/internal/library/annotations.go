@@ -3,7 +3,7 @@ package library
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/classfile"
+	"github.com/Azedevco/kun/lsp/internal/classfile"
 )
 
 // Annotations are emitted into stubs only when they may be opt-in markers (annotation classes

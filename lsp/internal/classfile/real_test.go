@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/deps"
 	"testing"
 )
 

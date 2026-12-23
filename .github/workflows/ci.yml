@@ -11,22 +11,11 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: kun
     steps:
-      # go.mod has `replace github.com/Azedevco/KotlineLSP => ../KotlineLSP`, so both
-      # repositories are checked out side by side. Remove the second step with the replace.
       - uses: actions/checkout@v4
-        with:
-          path: kun
-      - uses: actions/checkout@v4
-        with:
-          repository: Azedevco/KotlineLSP
-          path: KotlineLSP
       - uses: actions/setup-go@v5
         with:
-          go-version-file: kun/go.mod
+          go-version-file: go.mod
           cache: false
       - uses: actions/setup-java@v4
         with:

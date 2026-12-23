@@ -21,11 +21,9 @@ For Android apps with Jetpack Compose or Views, and for the Android side of Kotl
 
 ## Install
 
-There are no released binaries yet. Build it with Go 1.24 or newer; the language server lives in
-its own repository, which for now has to lie next to this one:
+There are no released binaries yet. Build it with Go 1.24 or newer:
 
 ```sh
-git clone https://github.com/Azedevco/KotlineLSP
 git clone https://github.com/Azedevco/kun
 cd kun
 ./install.sh                     # ~/.local/bin/kun and shell completions, no root
@@ -36,9 +34,6 @@ kun doctor
 
 `make build` leaves the binary in the folder instead, `make dist` builds it for Linux, macOS and
 Windows with checksums. On Windows: `go build -o kun.exe ./cmd/kun`.
-
-(`go install …@latest` will work once KotlineLSP has a tagged release and the `replace` line in
-`go.mod` is gone.)
 
 `kun doctor` checks what kun needs and says how to fix what is missing:
 
@@ -181,7 +176,7 @@ panel and put the errors of an apply into the Problems view (*Terminal > Run Tas
 | `kun clean` | delete the build output |
 | `kun logs` | the app's log, coloured, with your stack frames as `path:line` |
 | `kun apply`, `restart`, `reinstall`, `status`, `quit` | control the running `kun dev` from an editor or another terminal |
-| `kun lsp` | the language server ([KotlineLSP](https://github.com/Azedevco/KotlineLSP)) |
+| `kun lsp` | the language server ([lsp/](lsp/README.md)); `go build ./lsp/cmd/kotlin-lsp` builds it on its own |
 | `kun fmt [--check]` | format Kotlin files |
 | `kun check` | find errors without Gradle, in seconds; less thorough than a build |
 | `kun devices`, `kun emulator list\|start\|stop` | devices and emulators |

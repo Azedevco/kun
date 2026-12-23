@@ -1,4 +1,3 @@
-# The language server has to lie next to this folder (../KotlineLSP), see go.mod.
 PREFIX ?= $(HOME)/.local
 VERSION ?= 0.1.0-dev
 GO ?= go

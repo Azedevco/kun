@@ -3,7 +3,7 @@ package analysis
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // Non-function values used as functions: `onBack()` where `onBack: Unit`, and lambda literals

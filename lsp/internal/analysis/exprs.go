@@ -3,7 +3,7 @@ package analysis
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // General expression typing: certainRange types a whole expression (not just a postfix chain):

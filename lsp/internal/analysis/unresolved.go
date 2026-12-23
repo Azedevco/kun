@@ -3,7 +3,7 @@ package analysis
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // Unresolved-reference checks. They only report a name when the analysis is sure:

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/deps"
 )
 
 // ---------------------------------------------------------------- minimal class file writer

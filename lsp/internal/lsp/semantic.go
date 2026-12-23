@@ -4,8 +4,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 var semanticTypes = []string{"namespace", "type", "class", "enum", "interface", "struct", "typeParameter",

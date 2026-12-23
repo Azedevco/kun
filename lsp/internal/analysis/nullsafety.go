@@ -3,7 +3,7 @@ package analysis
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // Null-safety checks (UNSAFE_CALL): `x.foo` where x has a declared nullable type and no null

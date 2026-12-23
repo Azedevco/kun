@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 func openDocs(t *testing.T, caps map[string]any, docs map[string]string) *client {

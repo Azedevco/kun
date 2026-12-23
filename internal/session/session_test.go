@@ -541,10 +541,14 @@ func TestOneSaveOneEvent(t *testing.T) {
 		for i, text := range []string{"class Lcom/x/Main; 1" + how, "oops, an error", "class Lcom/x/Main; 2" + how} {
 			write(text)
 			counts := map[any]int{}
-			for deadline := time.After(700 * time.Millisecond); deadline != nil; {
+			// until it has been quiet after the result
+			for deadline := time.After(10 * time.Second); deadline != nil; {
 				select {
 				case m := <-c.msgs:
 					counts[m["event"]]++
+					if m["event"] == "result" {
+						deadline = time.After(500 * time.Millisecond)
+					}
 				case <-deadline:
 					deadline = nil
 				}

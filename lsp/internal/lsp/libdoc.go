@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/kdoc"
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/kdoc"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // docWait bounds how long a hover waits for a library's documentation index to be built

@@ -3,8 +3,8 @@ package lsp
 import (
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // unsafeCallDiagnostics reports member accesses with `.` on receivers of nullable type.

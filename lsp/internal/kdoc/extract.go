@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // maxSourceSize skips pathological files.

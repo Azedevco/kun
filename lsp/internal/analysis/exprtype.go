@@ -1,7 +1,7 @@
 package analysis
 
 import (
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // bindCallee computes the type-parameter bindings of calling cd (with the call's arguments

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // scopeLib is a tiny stand-in for a Compose-like library, declared in source.

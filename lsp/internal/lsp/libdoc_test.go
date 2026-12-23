@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Azedevco/KotlineLSP/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/deps"
 )
 
 // TestHoverLibraryKDoc hovers library symbols and expects KDoc from the -sources.jar
-// artifacts. It needs a Gradle project with a populated dependency cache (default: the oxu
-// sample, override with KOTLIN_LSP_DOC_PROJECT) and network access for the sources.
+// artifacts. It needs a Gradle project with a populated dependency cache, named in
+// KOTLIN_LSP_DOC_PROJECT, and network access for the sources.
 func TestHoverLibraryKDoc(t *testing.T) {
 	root := os.Getenv("KOTLIN_LSP_DOC_PROJECT")
 	if root == "" {
-		root = "/home/user/prestgg1/oxu"
+		t.Skip("set KOTLIN_LSP_DOC_PROJECT to a Gradle project")
 	}
 	if _, err := os.Stat(root); err != nil {
 		t.Skip("project not available:", root)

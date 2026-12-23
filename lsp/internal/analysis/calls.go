@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // Call checking: argument counts, named arguments and literal type mismatches.

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/classfile"
+	"github.com/Azedevco/kun/lsp/internal/classfile"
 )
 
 // javaToKotlin maps JVM classes to the Kotlin types they are seen as.

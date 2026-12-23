@@ -109,10 +109,10 @@ istifadəsiz dəyişənlər, və yalnız böyük hərflə başlayan callee-lər 
 ## Qurulum
 
 ```sh
-git clone <bu repozitoriya> && cd KotlineLSP
-go build -o kotlin-lsp ./cmd/kotlin-lsp
+git clone https://github.com/Azedevco/kun && cd kun
+go build -o kotlin-lsp ./lsp/cmd/kotlin-lsp
 # və ya
-go install github.com/Azedevco/KotlineLSP/cmd/kotlin-lsp@latest
+go install github.com/Azedevco/kun/lsp/cmd/kotlin-lsp@latest
 ```
 
 Alınan `kotlin-lsp` binary-sini `PATH`-a qoyun. Testlər: `go test ./...`.
@@ -505,6 +505,7 @@ kotlinx.coroutines + kotlinx.serialization (1727 fayl) 0 yalançı sintaksis xə
 
 ```
 cmd/kotlin-lsp      giriş nöqtəsi, CLI
+server              açıq Go paketi: başqa proqramlar üçün CLI, formatlama və yoxlama
 internal/jsonrpc    Content-Length framing, JSON-RPC 2.0
 internal/text       sənədlər, UTF-16 ↔ byte offset, incremental dəyişikliklər
 internal/kotlin     lexer (string template rejimləri), dözümlü recursive-descent parser, AST
@@ -519,6 +520,20 @@ internal/lsp        server, diaqnostika, completion, semantic tokens, formatter,
 
 Parser xətaya dözümlüdür: redaktə zamanı yarımçıq kod daim parse olunur. Test dəsti real faylın
 **hər prefiksini** parse edir (panic/sonsuz dövr yoxdur).
+
+### Başqa Go proqramına qoşmaq
+
+`internal/` altındakı paketləri başqa modullar import edə bilməz, `server` paketini isə bilər:
+
+```go
+import "github.com/Azedevco/kun/lsp/server"
+
+// kotlin-lsp binarının etdiyi hər şey: stdio üzərindən LSP, check, fmt, deps, --version ...
+os.Exit(server.Main("kotlin-lsp", os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+
+formatted := server.Format(path, src)               // .editorconfig-ə əməl edir
+diagnostics, err := server.Check([]string{dir}, nil) // `kotlin-lsp check dir` ilə eyni nəticə
+```
 
 ## Məhdudiyyətlər (xülasə)
 

@@ -3,8 +3,8 @@ package lsp
 import (
 	"sort"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // ---- selection range (expand / shrink selection) ----

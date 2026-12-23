@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/server"
 	"github.com/Azedevco/kun/internal/diag"
 	"github.com/Azedevco/kun/internal/project"
 	"github.com/Azedevco/kun/internal/source"
+	"github.com/Azedevco/kun/lsp/server"
 )
 
 // kotlinFiles expands folders; a file that is named is taken whatever its name.

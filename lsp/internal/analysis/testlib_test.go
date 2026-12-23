@@ -7,7 +7,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // cachedLib loads the newest cached stub directories whose artifact name is one of names

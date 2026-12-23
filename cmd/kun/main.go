@@ -17,11 +17,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Azedevco/KotlineLSP/server"
 	"github.com/Azedevco/kun/internal/guard"
 	"github.com/Azedevco/kun/internal/project"
 	"github.com/Azedevco/kun/internal/session"
 	"github.com/Azedevco/kun/internal/term"
+	"github.com/Azedevco/kun/lsp/server"
 )
 
 // Version is set by release builds (-ldflags "-X main.Version=…").

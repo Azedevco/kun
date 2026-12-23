@@ -5,8 +5,8 @@ import (
 	"log"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 func actionsFor(t *testing.T, src, code string, extra ...string) (*analysis.File, []CodeAction, []Diagnostic) {

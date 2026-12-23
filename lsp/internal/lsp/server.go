@@ -4,7 +4,7 @@ package lsp
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/Azedevco/KotlineLSP/internal/kdoc"
+	"github.com/Azedevco/kun/lsp/internal/kdoc"
 	"io"
 	"log"
 	"path/filepath"
@@ -12,9 +12,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/jsonrpc"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/jsonrpc"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // Version of the server.

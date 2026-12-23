@@ -1,9 +1,10 @@
 package analysis
 
 import (
+	"sort"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // Code returns the file's non-comment, non-newline tokens.
@@ -502,7 +503,14 @@ func (r *Resolver) Extensions(from *File, typeName string, name string) []Target
 			}
 		}
 	}
-	return out
+	return byName(out)
+}
+
+// byName puts targets that were collected from a map of names into an order that is the same in
+// every run: by name, and those of one name as the index has them (project first, then by file).
+func byName(ts []Target) []Target {
+	sort.SliceStable(ts, func(i, j int) bool { return ts[i].Decl.Name < ts[j].Decl.Name })
+	return ts
 }
 
 func (r *Resolver) typeClosure(from *File, typeName string) map[string]bool {
@@ -1171,16 +1179,23 @@ func (r *Resolver) Visible(f *File, off int) []Target {
 		}
 	}
 	for _, part := range r.idx.parts() {
-		for key, ts := range part.topLevel {
-			p, _, _ := strings.Cut(key, "\x00")
-			if !starred[p] {
-				continue
+		var keys []string
+		for key := range part.topLevel {
+			if p, _, _ := strings.Cut(key, "\x00"); starred[p] {
+				keys = append(keys, key)
 			}
-			for _, t := range r.visibleFrom(f, ts) {
+		}
+		sort.Strings(keys) // of two equal signatures, always the same one is kept
+		var ts []Target
+		for _, key := range keys {
+			for _, t := range r.visibleFrom(f, part.topLevel[key]) {
 				if t.Decl.Receiver == "" {
-					add(t)
+					ts = append(ts, t)
 				}
 			}
+		}
+		for _, t := range byName(ts) {
+			add(t)
 		}
 	}
 	for _, im := range f.AST.Imports {
@@ -1262,7 +1277,7 @@ func (r *Resolver) TypesNamedPrefix(prefix string) []Target {
 			}
 		}
 	}
-	return out
+	return byName(out)
 }
 
 // TopLevelNamedPrefix returns top-level functions/properties (non-extension) whose name starts with prefix.
@@ -1280,7 +1295,7 @@ func (r *Resolver) TopLevelNamedPrefix(prefix string) []Target {
 			}
 		}
 	}
-	return out
+	return byName(out)
 }
 
 // QualifiedName returns pkg.Outer.Name for a declaration.

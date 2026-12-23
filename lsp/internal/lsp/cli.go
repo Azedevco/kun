@@ -10,22 +10,49 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/deps"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 var sevNames = map[int]string{SevError: "error", SevWarning: "warning", SevInfo: "info", SevHint: "hint"}
 
-// CheckFiles prints diagnostics for files (directories are scanned recursively).
-// Returns 1 if any error was found. Inside a Gradle project the whole project (generated sources
-// included) is indexed, whatever subset of it is checked, so that the result for a file does not
-// depend on which paths were named.
-func CheckFiles(paths []string, out io.Writer) int {
-	s := NewServer(nil, io.Discard, log.New(io.Discard, "", 0))
-	logf := func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "kotlin-lsp: "+format+"\n", args...)
+// The commands below take the name that the program calls itself in messages.
+
+// CheckFiles prints diagnostics for files (directories are scanned recursively) to out and progress
+// to errOut. Returns 1 if any error was found and 2 if a path cannot be read.
+func CheckFiles(name string, paths []string, out, errOut io.Writer) int {
+	// a log.Logger, because the library download logs from several goroutines
+	logf := log.New(errOut, name+": ", 0).Printf
+	code := 0
+	err := Check(paths, logf, func(path string, d Diagnostic) {
+		if wd, err := os.Getwd(); err != nil {
+		} else if rel, err := filepath.Rel(wd, path); err == nil {
+			path = rel
+		}
+		fmt.Fprintf(out, "%s:%d:%d: %s: %s [%s]\n", path, d.Range.Start.Line+1, d.Range.Start.Character+1,
+			SeverityName(d.Severity), d.Message, d.Code)
+		if d.Severity == SevError {
+			code = 1
+		}
+	})
+	if err != nil {
+		fmt.Fprintln(out, err)
+		return 2
 	}
+	return code
+}
+
+// SeverityName returns the name of a Sev constant as the command line prints it.
+func SeverityName(sev int) string { return sevNames[sev] }
+
+// Check reports the diagnostics of files (directories are scanned recursively) with the absolute
+// path of their file. Inside a Gradle project the whole project (generated sources included) is
+// indexed, whatever subset of it is checked, so that the result for a file does not depend on which
+// paths were named. logf may be called from several goroutines, report is not. The error is about
+// a path that cannot be read; nothing is reported then.
+func Check(paths []string, logf func(format string, args ...any), report func(path string, d Diagnostic)) error {
+	s := NewServer(nil, io.Discard, log.New(io.Discard, "", 0))
 	root := ""
 	if len(paths) > 0 {
 		root = deps.FindRoot(paths[0])
@@ -43,8 +70,7 @@ func CheckFiles(paths []string, out io.Writer) int {
 	for _, p := range paths {
 		st, err := os.Stat(p)
 		if err != nil {
-			fmt.Fprintln(out, err)
-			return 2
+			return err
 		}
 		abs, err := filepath.Abs(p)
 		if err != nil {
@@ -59,8 +85,7 @@ func CheckFiles(paths []string, out io.Writer) int {
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			fmt.Fprintln(out, err)
-			return 2
+			return err
 		}
 		files = append(files, s.ws.Update(text.New(analysis.PathToURI(abs), 0, string(data)), false))
 	}
@@ -86,22 +111,13 @@ func CheckFiles(paths []string, out io.Writer) int {
 		}
 		s.loadLibrariesSync(paths[0], logf)
 	}
-	code := 0
 	for _, f := range files {
 		path := analysis.URIToPath(f.URI)
-		if wd, err := os.Getwd(); err != nil {
-		} else if rel, err := filepath.Rel(wd, path); err == nil {
-			path = rel
-		}
 		for _, d := range s.diagnostics(f) {
-			fmt.Fprintf(out, "%s:%d:%d: %s: %s [%s]\n", path, d.Range.Start.Line+1, d.Range.Start.Character+1,
-				sevNames[d.Severity], d.Message, d.Code)
-			if d.Severity == SevError {
-				code = 1
-			}
+			report(path, d)
 		}
 	}
-	return code
+	return nil
 }
 
 // within reports whether path is dir or inside it.
@@ -161,7 +177,7 @@ func SyncDeps(args []string, out io.Writer) int {
 		fmt.Fprintf(out, "%s: not inside a Gradle project\n", dir)
 		return 2
 	}
-	opt.Log = func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
+	opt.Log = log.New(out, "", 0).Printf // called from several goroutines
 	cp, err := deps.Sync(root, opt)
 	if err != nil {
 		fmt.Fprintln(out, err)
@@ -175,7 +191,7 @@ func SyncDeps(args []string, out io.Writer) int {
 
 // FormatFiles formats files in place. The indentation is `--indent N` (spaces) or `--tabs` when
 // given, else what the files' .editorconfig says, else 4 spaces (the Kotlin coding conventions).
-func FormatFiles(args []string, errOut io.Writer) int {
+func FormatFiles(name string, args []string, errOut io.Writer) int {
 	code := 0
 	forced := ""
 	var paths []string
@@ -188,7 +204,7 @@ func FormatFiles(args []string, errOut io.Writer) int {
 			v, ok := strings.CutPrefix(a, "--indent=")
 			if !ok {
 				if i+1 >= len(args) {
-					fmt.Fprintln(errOut, "kotlin-lsp fmt: --indent needs a number of spaces")
+					fmt.Fprintln(errOut, name+" fmt: --indent needs a number of spaces")
 					return 2
 				}
 				i++
@@ -196,7 +212,7 @@ func FormatFiles(args []string, errOut io.Writer) int {
 			}
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 || n > 16 {
-				fmt.Fprintln(errOut, "kotlin-lsp fmt: bad --indent "+v)
+				fmt.Fprintln(errOut, name+" fmt: bad --indent "+v)
 				return 2
 			}
 			forced = strings.Repeat(" ", n)
@@ -207,11 +223,7 @@ func FormatFiles(args []string, errOut io.Writer) int {
 	for _, p := range paths {
 		unit := forced
 		if unit == "" {
-			if u, ok := editorConfigIndent(p); ok {
-				unit = u
-			} else {
-				unit = "    "
-			}
+			unit = IndentFor(p)
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
@@ -228,4 +240,13 @@ func FormatFiles(args []string, errOut io.Writer) int {
 		}
 	}
 	return code
+}
+
+// IndentFor returns the indentation unit for the file at path (which need not exist): what its
+// .editorconfig files say, else 4 spaces.
+func IndentFor(path string) string {
+	if u, ok := editorConfigIndent(path); ok {
+		return u
+	}
+	return "    "
 }

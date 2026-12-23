@@ -21,7 +21,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // SourceSetInfo describes the KMP source set of a file.

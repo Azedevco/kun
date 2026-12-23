@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // Generated-code model. Code produced by annotation processors, compiler plugins and Android

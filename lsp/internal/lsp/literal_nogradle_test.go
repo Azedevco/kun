@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 )
@@ -28,7 +29,7 @@ fun ok6(): Float = 1.5f
 val shadow: Int = "x"
 `})
 	var out bytes.Buffer
-	CheckFiles([]string{dir}, &out)
+	CheckFiles("kotlin-lsp", []string{dir}, &out, io.Discard)
 	got := out.String()
 	for _, want := range []string{"a.kt:2:18:", "a.kt:6:21:", "a.kt:7:30:", "a.kt:8:17:"} {
 		if !strings.Contains(got, want) {

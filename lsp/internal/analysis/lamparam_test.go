@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 func TestLambdaParamTypeAnnotatedAndMemberTypo(t *testing.T) {

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 // TestMutate is a mutation test of the unresolved-reference checks. It is skipped unless

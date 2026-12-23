@@ -5,9 +5,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/jsonrpc"
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/jsonrpc"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 func (s *Server) resolveAt(p TextDocumentPositionParams) (*analysis.File, *analysis.Resolver, kotlin.Token, []analysis.Target) {

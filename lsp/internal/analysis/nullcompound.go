@@ -1,7 +1,7 @@
 package analysis
 
 import (
-	"github.com/Azedevco/KotlineLSP/internal/kotlin"
+	"github.com/Azedevco/kun/lsp/internal/kotlin"
 )
 
 // nullableRange reports whether the value of the expression first..last is certainly of a

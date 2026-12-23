@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Azedevco/KotlineLSP/internal/analysis"
-	"github.com/Azedevco/KotlineLSP/internal/deps"
-	"github.com/Azedevco/KotlineLSP/internal/library"
+	"github.com/Azedevco/kun/lsp/internal/analysis"
+	"github.com/Azedevco/kun/lsp/internal/deps"
+	"github.com/Azedevco/kun/lsp/internal/library"
 )
 
 // startLibraries resolves, downloads and indexes the libraries of the Gradle build containing

@@ -5,7 +5,7 @@ import (
 	"log"
 	"testing"
 
-	"github.com/Azedevco/KotlineLSP/internal/text"
+	"github.com/Azedevco/kun/lsp/internal/text"
 )
 
 func TestUnsafeCallDiagnostic(t *testing.T) {
