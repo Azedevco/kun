@@ -120,6 +120,16 @@ func (s *Server) codeAction(p CodeActionParams) []CodeAction {
 				continue
 			}
 			seen[qn] = true
+			// the name is imported from elsewhere for another receiver (`filled.KeyboardArrowRight`
+			// used on Icons.AutoMirrored.Filled): replacing that import is the fix, if nothing else uses it
+			if old := replaceableImport(f, t.Decl.Name, qn); old != "" {
+				d := Diagnostic{Data: map[string]string{"import": old, "suggest": qn}}
+				for _, a := range wrongImportActions(f, d) {
+					a.Diagnostics, a.IsPreferred = nil, first
+					out = append(out, a)
+					first = false
+				}
+			}
 			if e := s.autoImport(f, t); e != nil {
 				out = append(out, CodeAction{Title: "Import '" + qn + "'", Kind: "quickfix", IsPreferred: first, Edit: single(e...)})
 				first = false
@@ -560,4 +570,41 @@ func removeVariableAction(f *analysis.File, d Diagnostic) (CodeAction, bool) {
 		}
 	}
 	return CodeAction{}, false
+}
+
+// replaceableImport returns the path of the single explicit import of name in f that is not qn,
+// when name is used only once outside the imports (so that replacing the import breaks nothing).
+func replaceableImport(f *analysis.File, name, qn string) string {
+	old := ""
+	for _, im := range f.AST.Imports {
+		if im.Star || im.Alias != "" || im.Name() != name || im.Path == qn {
+			continue
+		}
+		if old != "" {
+			return ""
+		}
+		old = im.Path
+	}
+	if old == "" {
+		return ""
+	}
+	uses := 0
+	for _, t := range f.Code() {
+		if t.Kind == kotlin.Ident && strings.Trim(t.Text, "`") == name && !inImportRange(f, t.Start) {
+			uses++
+		}
+	}
+	if uses != 1 {
+		return ""
+	}
+	return old
+}
+
+func inImportRange(f *analysis.File, off int) bool {
+	for _, im := range f.AST.Imports {
+		if off >= im.Start && off < im.End {
+			return true
+		}
+	}
+	return false
 }

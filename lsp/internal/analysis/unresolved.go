@@ -184,7 +184,11 @@ func (r *Resolver) hasMember(t Target, static bool, name string) bool {
 
 // extensionMayApply reports whether some extension `name` might apply to a receiver whose
 // classes are given (conservatively true when an extension's receiver is not understood).
-func (r *Resolver) extensionMayApply(f *File, typeName string, static bool, name string) bool {
+//
+// recvClasses, when known, are the receiver's actual class declarations: an extension whose
+// receiver merely shares the simple name (`Icons.Filled` vs `Icons.AutoMirrored.Filled`) is then
+// told apart by declaration.
+func (r *Resolver) extensionMayApply(f *File, typeName string, static bool, name string, recvClasses []Target) bool {
 	if len(r.idx.memberExtsOf(name)) > 0 {
 		return true // `fun Modifier.weight()` inside RowScope etc.: depends on implicit receivers
 	}
@@ -198,7 +202,13 @@ func (r *Resolver) extensionMayApply(f *File, typeName string, static bool, name
 			continue // declared elsewhere and not imported: Kotlin does not see it
 		}
 		recv := BaseType(t.Decl.Receiver)
-		if recv == "" || closure[recv] || isTypeParam(t.Decl, recv) || recv == "Any" {
+		if recv == "" || isTypeParam(t.Decl, recv) || recv == "Any" {
+			return true
+		}
+		if closure[recv] {
+			if r.receiverDeclMismatch(t, recvClasses) {
+				continue // same simple name, another class
+			}
 			return true
 		}
 		if static && recv == "Companion" {
@@ -719,6 +729,11 @@ func (r *Resolver) UnresolvedMember(f *File, j int) bool {
 			break
 		}
 	}
+	for _, im := range f.AST.Imports {
+		if im.Alias == name {
+			return false // an extension imported under an alias: `x.Alias`
+		}
+	}
 	if flagged, handled := r.genObjectChain(f, j); handled {
 		return flagged
 	}
@@ -818,7 +833,7 @@ func (r *Resolver) UnresolvedMember(f *File, j int) bool {
 				}
 			}
 		}
-		if r.extensionMayApply(f, tn, static, name) {
+		if r.extensionMayApply(f, tn, static, name, cands) {
 			return false
 		}
 	}
@@ -1460,4 +1475,62 @@ func annotationName(f *File, code []kotlin.Token, j int) bool {
 		return false // glued to the previous token: return@label, this@Outer, super@Outer
 	}
 	return true
+}
+
+// receiverDeclMismatch reports whether extension t certainly does not apply to a receiver of the
+// given classes: t's receiver type resolves (in t's file) to declarations none of which is any of
+// the classes or one of their supertypes. False whenever something is not pinned down.
+func (r *Resolver) receiverDeclMismatch(t Target, recvClasses []Target) bool {
+	if len(recvClasses) == 0 || t.File == nil {
+		return false
+	}
+	want := r.scopedTypeClasses(t.File, t.Decl.Receiver)
+	if len(want) == 0 {
+		return false
+	}
+	wantSet := map[*kotlin.Decl]bool{}
+	for _, w := range want {
+		wantSet[w.Decl] = true
+	}
+	for _, c := range recvClasses {
+		match, known := r.inheritsDecl(c, wantSet, 0, map[*kotlin.Decl]bool{})
+		if match || !known {
+			return false
+		}
+	}
+	return true
+}
+
+// inheritsDecl reports whether class c is, or inherits from, one of the declarations in want;
+// known is false when some supertype could not be resolved.
+func (r *Resolver) inheritsDecl(c Target, want map[*kotlin.Decl]bool, depth int, seen map[*kotlin.Decl]bool) (match, known bool) {
+	if want[c.Decl] {
+		return true, true
+	}
+	if depth > maxDepth || c.File == nil {
+		return false, false
+	}
+	if seen[c.Decl] {
+		return false, true
+	}
+	seen[c.Decl] = true
+	for _, s := range c.Decl.Supertypes {
+		if BaseType(s) == "Any" {
+			continue
+		}
+		sup := r.scopedTypeClasses(c.File, s)
+		if len(sup) == 0 {
+			return false, false
+		}
+		for _, st := range sup {
+			m, k := r.inheritsDecl(st, want, depth+1, seen)
+			if m {
+				return true, true
+			}
+			if !k {
+				return false, false
+			}
+		}
+	}
+	return false, true
 }
