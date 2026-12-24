@@ -127,32 +127,98 @@ func (s *Server) unresolvedImportDiagnostics(f *analysis.File) []Diagnostic {
 	return out
 }
 
-// packageDiagnostics warns when a file under a source root (src/<set>/java|kotlin/) declares a
-// package that does not match its directory, or none at all.
+// packageDiagnostics warns when a file under a source root (src/<set>/java|kotlin/) declares no
+// package although its directory implies one (on Android, a class the manifest names is then not
+// found at run time), or a package its directory does not match. The directories may leave out a
+// common root package (`package com.example.app.ui` in src/main/kotlin/ui/), as Kotlin allows.
 func (s *Server) packageDiagnostics(f *analysis.File) []Diagnostic {
 	if strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
 		return nil
 	}
 	want, ok := analysis.ExpectedPackage(analysis.URIToPath(f.URI))
-	if !ok || want == f.AST.Package {
+	have := f.AST.Package
+	if !ok || want == have || want == "" {
 		return nil
 	}
-	// Kotlin allows omitting a common root package; only a package that the directory does not end
-	// with, or a missing one, is reported
-	if f.AST.Package != "" && strings.HasSuffix("."+want, "."+f.AST.Package) {
+	if have != "" && strings.HasSuffix("."+have, "."+want) {
 		return nil
 	}
+	data := map[string]string{"package": want}
+	if have == "" {
+		end := strings.IndexByte(f.Doc.Text, '\n')
+		if end < 0 {
+			end = len(f.Doc.Text)
+		}
+		return []Diagnostic{{Range: f.Doc.Range(0, end), Severity: SevWarning, Source: "kotlin", Code: "MISSING_PACKAGE",
+			Message: "Missing package declaration: expected 'package " + want + "'", Data: data}}
+	}
+	start, end := packageNameRange(f)
+	return []Diagnostic{{Range: f.Doc.Range(start, end), Severity: SevWarning, Source: "kotlin", Code: "PACKAGE_DIRECTORY_MISMATCH",
+		Message: "Package directive '" + have + "' does not match file location '" + want + "'", Data: data}}
+}
+
+// packageNameRange returns the offsets of the package name in the package header.
+func packageNameRange(f *analysis.File) (int, int) {
 	start, end := f.AST.PackageStart, f.AST.PackageEnd
-	msg := "Package directive does not match the file location: expected 'package " + want + "'"
-	if f.AST.Package == "" || end <= start {
-		start, end = 0, 0
-		msg = "Missing package declaration: the file location expects 'package " + want + "'"
+	if end > start && end <= len(f.Doc.Text) {
+		if k := strings.Index(f.Doc.Text[start:end], f.AST.Package); k >= 0 {
+			return start + k, start + k + len(f.AST.Package)
+		}
 	}
-	if want == "" {
-		msg = "Package directive does not match the file location: the file is in the default package"
+	return start, end
+}
+
+// packageInsertOffset is where a package header goes: after file annotations (`@file:...`) and
+// leading comments, before the imports and declarations.
+func packageInsertOffset(f *analysis.File) int {
+	code := f.Code()
+	off := 0
+	for i := 0; i < len(code); i++ {
+		if code[i].Kind != kotlin.At || i+2 >= len(code) || code[i+1].Text != "file" || code[i+2].Text != ":" {
+			break
+		}
+		// skip the annotation: name, optional (...) or [...]
+		j := i + 3
+		if j < len(code) && code[j].Kind == kotlin.LBracket {
+			for depth := 0; j < len(code); j++ {
+				if code[j].Kind == kotlin.LBracket {
+					depth++
+				} else if code[j].Kind == kotlin.RBracket {
+					if depth--; depth == 0 {
+						break
+					}
+				}
+			}
+		} else {
+			for j+2 < len(code) && code[j+1].Text == "." {
+				j += 2
+			}
+			if j+1 < len(code) && code[j+1].Kind == kotlin.LParen {
+				j++
+				for depth := 0; j < len(code); j++ {
+					if code[j].Kind == kotlin.LParen {
+						depth++
+					} else if code[j].Kind == kotlin.RParen {
+						if depth--; depth == 0 {
+							break
+						}
+					}
+				}
+			}
+		}
+		if j >= len(code) {
+			break
+		}
+		off = code[j].End
+		i = j
 	}
-	return []Diagnostic{{Range: f.Doc.Range(start, end), Severity: SevWarning, Source: "kotlin",
-		Code: "PACKAGE_DIRECTORY_MISMATCH", Message: msg}}
+	if off == 0 {
+		return 0
+	}
+	if nl := strings.IndexByte(f.Doc.Text[off:], '\n'); nl >= 0 {
+		return off + nl + 1
+	}
+	return len(f.Doc.Text)
 }
 
 func (s *Server) importDiagnostics(f *analysis.File) []Diagnostic {

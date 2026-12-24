@@ -93,6 +93,8 @@ func (s *Server) describe(r *analysis.Resolver, t analysis.Target) string {
 	default:
 		if pkg := s.ws.PackageOf(t.File); pkg != "" {
 			where = "Package `" + pkg + "`"
+		} else if !s.ws.IsBuiltin(t.File) && !s.ws.IsLibrary(t.File) {
+			where = "Default package"
 		}
 	}
 	if s.ws.IsBuiltin(t.File) {

@@ -287,7 +287,8 @@ func (r *Resolver) isImported(from *File, t Target) bool {
 		}
 		if n := t.Decl.Name; !im.Star && len(im.Path) > len(n) && im.Path[len(im.Path)-len(n)-1] == '.' && strings.HasSuffix(im.Path, n) {
 			// the import must name this declaration (pkg.Name or pkg.Outer.Name)
-			if pkg == "" || strings.HasPrefix(im.Path, pkg+".") {
+			// (declarations of the default package cannot be imported)
+			if pkg != "" && strings.HasPrefix(im.Path, pkg+".") {
 				return true
 			}
 		}

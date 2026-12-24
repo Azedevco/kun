@@ -3,7 +3,6 @@ package lsp
 import (
 	"io"
 	"log"
-	"strings"
 	"testing"
 
 	"github.com/Azedevco/kun/lsp/internal/analysis"
@@ -172,30 +171,36 @@ func TestUnresolvedInNewFile(t *testing.T) {
 	}
 }
 
-// 4: a file whose package does not match its directory under a source root.
+// 4: a missing or mismatched package header (detailed in defaultpkg_test.go)
 func TestPackageDirectoryMismatch(t *testing.T) {
 	s := newFileServer(t)
-	check := func(uri, src, want string) {
+	check := func(uri, src, code, want string) {
 		t.Helper()
 		f := s.ws.Update(text.New(uri, 1, src), true)
 		var got []string
 		for _, d := range s.diagnostics(f) {
-			if d.Code == "PACKAGE_DIRECTORY_MISMATCH" {
-				if d.Severity != SevWarning {
-					t.Errorf("severity %d", d.Severity)
+			if d.Code == "MISSING_PACKAGE" || d.Code == "PACKAGE_DIRECTORY_MISMATCH" {
+				if d.Severity != SevWarning || d.Code != code {
+					t.Errorf("%s: %+v", uri, d)
 				}
 				got = append(got, d.Message)
 			}
 		}
-		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || !strings.Contains(got[0], want)) {
+		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || got[0] != want) {
 			t.Errorf("%s: want %q, got %q", uri, want, got)
 		}
 	}
-	check(appDir+"ui/HomeScreen.kt", "fun f() {}\n", "com.example.app.ui'")
-	check(appDir+"ui/HomeScreen.kt", "package com.example.app\n\nfun f() {}\n", "com.example.app.ui'")
-	check(appDir+"ui/HomeScreen.kt", "package com.example.app.ui\n\nfun f() {}\n", "")
-	check("file:///proj/shared/src/commonMain/kotlin/com/x/A.kt", "package com.x\n", "")
-	check("file:///scratch/A.kt", "fun f() {}\n", "") // not under a source root
+	check(appDir+"ui/HomeScreen.kt", "fun f() {}\n", "MISSING_PACKAGE", "Missing package declaration: expected 'package com.example.app.ui'")
+	check(appDir+"ui/HomeScreen.kt", "package com.foo\n\nfun f() {}\n", "PACKAGE_DIRECTORY_MISMATCH",
+		"Package directive 'com.foo' does not match file location 'com.example.app.ui'")
+	check(appDir+"ui/HomeScreen.kt", "package com.example.app\n\nfun f() {}\n", "PACKAGE_DIRECTORY_MISMATCH",
+		"Package directive 'com.example.app' does not match file location 'com.example.app.ui'")
+	check(appDir+"ui/HomeScreen.kt", "package com.example.app.ui\n\nfun f() {}\n", "", "")
+	check("file:///proj/app/src/main/kotlin/ui/A.kt", "package com.example.app.ui\n", "", "") // common root package left out
+	check("file:///proj/app/src/main/kotlin/A.kt", "package com.example.app\n", "", "")
+	check("file:///proj/app/src/main/kotlin/A.kt", "fun f() {}\n", "", "") // the source root itself: default package
+	check("file:///proj/shared/src/commonMain/kotlin/com/x/A.kt", "package com.x\n", "", "")
+	check("file:///scratch/A.kt", "fun f() {}\n", "", "") // not under a source root
 }
 
 // labels, label references and use-site targets are not annotation names

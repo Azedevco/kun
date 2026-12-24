@@ -31,6 +31,22 @@ func (s *Server) codeAction(p CodeActionParams) []CodeAction {
 			}
 			out = append(out, CodeAction{Title: "Remove unused import", Kind: "quickfix", IsPreferred: true,
 				Diagnostics: []Diagnostic{d}, Edit: single(TextEdit{Range: f.Doc.Range(start, end)})})
+		case "MISSING_PACKAGE":
+			if pkg := diagData(d, "package"); pkg != "" {
+				at := packageInsertOffset(f)
+				text := "package " + pkg + "\n\n"
+				if at > 0 {
+					text = "\npackage " + pkg + "\n"
+				}
+				out = append(out, CodeAction{Title: "Add 'package " + pkg + "'", Kind: "quickfix", IsPreferred: true,
+					Diagnostics: []Diagnostic{d}, Edit: single(TextEdit{Range: f.Doc.Range(at, at), NewText: text})})
+			}
+		case "PACKAGE_DIRECTORY_MISMATCH":
+			if pkg := diagData(d, "package"); pkg != "" {
+				start, end := packageNameRange(f)
+				out = append(out, CodeAction{Title: "Change package to '" + pkg + "'", Kind: "quickfix", IsPreferred: true,
+					Diagnostics: []Diagnostic{d}, Edit: single(TextEdit{Range: f.Doc.Range(start, end), NewText: pkg})})
+			}
 		case "VAL_REASSIGNMENT":
 			r := s.ws.NewResolver()
 			_, ts := r.ResolveAt(f, f.Doc.Offset(d.Range.Start))
