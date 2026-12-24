@@ -45,8 +45,11 @@ func ParseCoord(s string) (Coord, bool) {
 
 // Project is what was learned from a Gradle build.
 type Project struct {
-	Root       string
-	Deps       []Coord  // direct dependencies (version may be empty when managed by a BOM)
+	Root string
+	Deps []Coord // direct dependencies (version may be empty when managed by a BOM)
+	// TestDeps holds the keys (Coord.String) of the Deps declared only in test configurations
+	// (testImplementation, androidTestImplementation, ...): not on the main compile classpath
+	TestDeps   map[string]bool
 	Platforms  []Coord  // BOMs: platform(...) / enforcedPlatform(...)
 	LocalJars  []string // files(...) / fileTree(...) jars and aars
 	Repos      []string // repository base URLs, in priority order
@@ -198,11 +201,22 @@ func LoadProject(root string) *Project {
 	scanRepos(settings)
 
 	seenDep := map[string]bool{}
+	testConfig := false // the configuration of the statement being read is a test one
 	addDep := func(c Coord, platform bool) {
 		c.Version = expandProps(c.Version, props)
 		k := c.String()
 		if platform {
 			k = "platform:" + k
+		}
+		if !platform {
+			if testConfig && !seenDep[k] {
+				if p.TestDeps == nil {
+					p.TestDeps = map[string]bool{}
+				}
+				p.TestDeps[c.String()] = true
+			} else if !testConfig {
+				delete(p.TestDeps, c.String()) // also a main dependency
+			}
 		}
 		if seenDep[k] {
 			return
@@ -238,7 +252,9 @@ func LoadProject(root string) *Project {
 				}
 			}
 		}
-		for _, stmt := range dependencyStatements(src) {
+		for _, ds := range dependencyStatementsConfig(src) {
+			stmt := ds.text
+			testConfig = isTestConfig(ds.config)
 			platform := strings.Contains(stmt, "platform(")
 			if strings.Contains(stmt, "project(") && reProjectRef.MatchString(stmt) {
 				continue // other modules' sources are indexed directly; their deps are scanned anyway
@@ -443,6 +459,23 @@ func isAndroid(root string, modules []string) bool {
 // dependencies { } blocks.
 func dependencyStatements(src string) []string {
 	var out []string
+	for _, ds := range dependencyStatementsConfig(src) {
+		out = append(out, ds.text)
+	}
+	return out
+}
+
+type depStatement struct{ config, text string }
+
+// isTestConfig reports whether a dependency configuration only feeds test compilations
+// (testImplementation, androidTestImplementation, debugTestApi, kaptTest, testFixturesApi, ...).
+func isTestConfig(config string) bool {
+	return strings.HasPrefix(config, "test") || strings.Contains(config, "Test")
+}
+
+// dependencyStatementsConfig is dependencyStatements with each statement's configuration name.
+func dependencyStatementsConfig(src string) []depStatement {
+	var out []depStatement
 	for _, blk := range blocks(src, "dependencies") {
 		for _, loc := range reConfig.FindAllStringSubmatchIndex(blk, -1) {
 			start := loc[1]
@@ -468,7 +501,7 @@ func dependencyStatements(src string) []string {
 				}
 				end++
 			}
-			out = append(out, blk[start:end])
+			out = append(out, depStatement{config: blk[loc[2]:loc[3]], text: blk[start:end]})
 		}
 	}
 	return out

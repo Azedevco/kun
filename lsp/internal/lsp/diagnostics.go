@@ -43,6 +43,8 @@ func (s *Server) diagnostics(f *analysis.File) []Diagnostic {
 	// semantic checks are noisy on broken files; still run them, they are conservative
 	out = append(out, s.importDiagnostics(f)...)
 	out = append(out, s.platformImportDiagnostics(f)...)
+	out = append(out, s.unresolvedImportDiagnostics(f)...)
+	out = append(out, s.packageDiagnostics(f)...)
 	out = append(out, s.redeclarations(f)...)
 	out = append(out, s.localDiagnostics(f)...)
 	out = append(out, s.unresolvedDiagnostics(f)...)
@@ -90,6 +92,67 @@ func (s *Server) platformImportDiagnostics(f *analysis.File) []Diagnostic {
 			Code: "UNRESOLVED_REFERENCE", Message: "Unresolved reference '" + root + "'."})
 	}
 	return out
+}
+
+// unresolvedImportDiagnostics reports single-name imports whose path does not resolve: a package
+// that is not on f's compile classpath (a test-only dependency seen from src/main) or a name that a
+// known package does not declare.
+func (s *Server) unresolvedImportDiagnostics(f *analysis.File) []Diagnostic {
+	if !s.libsFor(f) || strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) || s.ws.PlatformAPIHidden(f) {
+		return nil
+	}
+	var out []Diagnostic
+	r := s.ws.NewResolver()
+	var wsPkgs map[string]bool
+	for _, im := range f.AST.Imports {
+		if im.Path == "" || im.Star {
+			continue
+		}
+		if wsPkgs == nil {
+			wsPkgs = r.WorkspacePkgPrefixes()
+		}
+		seg, off, ok := r.UnresolvedImport(f, im, wsPkgs)
+		if !ok {
+			continue
+		}
+		start := im.Start
+		if k := strings.Index(f.Doc.Text[im.Start:im.End], im.Path); k >= 0 {
+			start = im.Start + k + off
+		} else if k := strings.Index(f.Doc.Text[im.Start:im.End], seg); k >= 0 {
+			start = im.Start + k
+		}
+		out = append(out, Diagnostic{Range: f.Doc.Range(start, start+len(seg)), Severity: SevError, Source: "kotlin",
+			Code: "UNRESOLVED_REFERENCE", Message: "Unresolved reference '" + seg + "'."})
+	}
+	return out
+}
+
+// packageDiagnostics warns when a file under a source root (src/<set>/java|kotlin/) declares a
+// package that does not match its directory, or none at all.
+func (s *Server) packageDiagnostics(f *analysis.File) []Diagnostic {
+	if strings.HasSuffix(f.URI, ".kts") || s.ws.IsLibrary(f) || s.ws.IsBuiltin(f) {
+		return nil
+	}
+	want, ok := analysis.ExpectedPackage(analysis.URIToPath(f.URI))
+	if !ok || want == f.AST.Package {
+		return nil
+	}
+	// Kotlin allows omitting a common root package; only a package that the directory does not end
+	// with, or a missing one, is reported
+	if f.AST.Package != "" && strings.HasSuffix("."+want, "."+f.AST.Package) {
+		return nil
+	}
+	start, end := f.AST.PackageStart, f.AST.PackageEnd
+	msg := "Package directive does not match the file location: expected 'package " + want + "'"
+	if f.AST.Package == "" || end <= start {
+		start, end = 0, 0
+		msg = "Missing package declaration: the file location expects 'package " + want + "'"
+	}
+	if want == "" {
+		msg = "Package directive does not match the file location: the file is in the default package"
+	}
+	return []Diagnostic{{Range: f.Doc.Range(start, end), Severity: SevWarning, Source: "kotlin",
+		Code: "PACKAGE_DIRECTORY_MISMATCH", Message: msg}}
 }
 
 func (s *Server) importDiagnostics(f *analysis.File) []Diagnostic {
@@ -329,7 +392,7 @@ func (s *Server) unresolvedDiagnostics(f *analysis.File) []Diagnostic {
 	}
 	var out []Diagnostic
 	r := s.ws.NewResolver()
-	if !r.ImportsResolved(f) {
+	if !r.NamesCertain(f) {
 		if os.Getenv("KLS_DEBUG_GATE") != "" {
 			fmt.Fprintf(os.Stderr, "gate-skip %s\n", f.URI)
 			for _, im := range f.AST.Imports {

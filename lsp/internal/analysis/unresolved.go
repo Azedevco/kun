@@ -877,12 +877,19 @@ func (r *Resolver) UnresolvedName(f *File, j int) bool {
 			return false
 		}
 	}
+	// every declaration of the name is top-level in a package f does not see: no implicit
+	// receiver can supply it (members and member extensions are not top-level), so even inside
+	// a lambda whose receiver is unknown (`Card { Row { } }` with Card not imported) it is unresolved
+	elsewhere := !assign && r.idx.hasName(name)
 	if t.Kind == kotlin.Ident {
 		if f.DeclAtName(t.Start) != nil || IsQualified(code, j) {
 			return false
 		}
-		if j > 0 && code[j-1].Kind == kotlin.At || j+1 < len(code) && code[j+1].Kind == kotlin.At {
-			return false // annotation use-site targets, labels
+		if j+1 < len(code) && code[j+1].Kind == kotlin.At {
+			return false // labels: `loop@`
+		}
+		if j > 0 && code[j-1].Kind == kotlin.At && !annotationName(f, code, j) {
+			return false // `return@label`, use-site targets `@get:`
 		}
 		if j > 0 && code[j-1].Kind == kotlin.Op && code[j-1].Text == "::" {
 			return false
@@ -916,7 +923,7 @@ func (r *Resolver) UnresolvedName(f *File, j int) bool {
 	if len(r.Lookup(f, t.Start, name)) > 0 {
 		return false
 	}
-	if t.Kind == kotlin.Ident && r.inReceiverLambda(f, j) {
+	if t.Kind == kotlin.Ident && !elsewhere && r.inReceiverLambda(f, j) {
 		return false // may be a member of an implicit receiver we cannot see (builder DSLs)
 	}
 	return true
@@ -1112,6 +1119,19 @@ func (r *Resolver) inReceiverLambda(f *File, j int) bool {
 func (r *Resolver) ImportsResolved(f *File) bool {
 	for _, im := range f.AST.Imports {
 		if im.Path == "" || !r.importResolved(im) {
+			return false
+		}
+	}
+	return true
+}
+
+// NamesCertain is the gate of the unresolved-name checks: only an unknown star import makes
+// every unqualified name uncertain. An unresolved single-name import introduces just that name
+// (which UnresolvedName never reports) and is reported itself (UnresolvedImport), so one typo in
+// the imports of a new file does not silence the rest of it.
+func (r *Resolver) NamesCertain(f *File) bool {
+	for _, im := range f.AST.Imports {
+		if im.Star && im.Path != "" && !r.importResolved(im) {
 			return false
 		}
 	}
@@ -1423,4 +1443,21 @@ func (r *Resolver) ImportableExtensions(f *File, j int) []Target {
 		out = append(out, t)
 	}
 	return out
+}
+
+// annotationName reports whether code token j, preceded by `@`, is the name of an annotation
+// (`@Composable`, `@field:Json`'s `Json` is not: only the use-site target precedes `:`), not a
+// label reference (`return@forEach`, `this@Outer`).
+func annotationName(f *File, code []kotlin.Token, j int) bool {
+	at := code[j-1]
+	if at.End != code[j].Start {
+		return false
+	}
+	if j+1 < len(code) && code[j+1].Kind == kotlin.Op && code[j+1].Text == ":" && code[j+1].Start == code[j].End {
+		return false // use-site target: @get:Foo
+	}
+	if j >= 2 && code[j-2].End == at.Start {
+		return false // glued to the previous token: return@label, this@Outer, super@Outer
+	}
+	return true
 }

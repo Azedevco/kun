@@ -60,10 +60,7 @@ func (s *Server) startLibraries(dir string) {
 func (s *Server) loadClasspath(cp *deps.Classpath, logf func(string, ...any)) {
 	cp.Jars = withPlatformJar(cp, logf)
 	stubs := library.Stubs(filepath.Join(deps.CacheDir(), "stubs"), cp.Jars, logf)
-	srcs := make([]analysis.LibSource, len(stubs))
-	for i, st := range stubs {
-		srcs[i] = analysis.LibSource{Path: st.Path, Source: st.Source}
-	}
+	srcs := libSources(cp, stubs)
 	logf("indexing %d library packages", len(srcs))
 	optIn := deps.FindOptIns(cp.Root)
 	s.ws.SetGlobalOptIns(optIn.Markers, optIn.All)
@@ -123,10 +120,7 @@ func (s *Server) loadLibrariesSync(dir string, logf func(string, ...any)) {
 		return
 	}
 	stubs := library.Stubs(filepath.Join(deps.CacheDir(), "stubs"), withPlatformJar(cp, logf), logf)
-	srcs := make([]analysis.LibSource, len(stubs))
-	for i, st := range stubs {
-		srcs[i] = analysis.LibSource{Path: st.Path, Source: st.Source}
-	}
+	srcs := libSources(cp, stubs)
 	s.ws.SetLibraries(srcs)
 	s.ws.SetLibraryResources(libraryResources(cp))
 	for _, l := range cp.Libraries {
@@ -150,4 +144,17 @@ func withPlatformJar(cp *deps.Classpath, logf func(string, ...any)) []string {
 		return jars
 	}
 	return append(append([]string(nil), jars...), jdk)
+}
+
+// libSources turns stubs into library sources, marking those of test-only jars.
+func libSources(cp *deps.Classpath, stubs []library.Stub) []analysis.LibSource {
+	test := map[string]bool{}
+	for _, j := range cp.TestJars {
+		test[j] = true
+	}
+	srcs := make([]analysis.LibSource, len(stubs))
+	for i, st := range stubs {
+		srcs[i] = analysis.LibSource{Path: st.Path, Source: st.Source, Test: test[st.Jar]}
+	}
+	return srcs
 }

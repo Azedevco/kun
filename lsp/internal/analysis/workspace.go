@@ -46,6 +46,10 @@ type Workspace struct {
 
 	lib      *index           // library stubs (immutable once built)
 	libFiles map[string]*File // uri -> library stub file
+	testLibs map[string]bool  // uris of library stubs from test-only jars
+	// package names and all their prefixes ("a", "a.b", "a.b.c") of the library stubs: of the
+	// jars on the main classpath, and of all of them
+	libPkgsMain, libPkgsAll map[string]bool
 
 	gs genState // generated-code model (generated.go)
 
@@ -302,6 +306,7 @@ func (w *Workspace) HasLibraries() bool {
 type LibSource struct {
 	Path   string
 	Source string
+	Test   bool // from a jar on the test classpaths only (testImplementation, androidTestImplementation, ...)
 }
 
 // SetLibraries parses and indexes library stubs, replacing any previous ones.
@@ -324,13 +329,23 @@ func (w *Workspace) SetLibraries(srcs []LibSource) {
 	wg.Wait()
 	lib := newIndex(0)
 	byURI := make(map[string]*File, len(files))
-	for _, f := range files {
+	testLibs := map[string]bool{}
+	mainPkgs, allPkgs := map[string]bool{}, map[string]bool{}
+	for i, f := range files {
 		lib.add(f, f.AST.Package)
 		byURI[f.URI] = f
+		addPrefixes(allPkgs, f.AST.Package)
+		if srcs[i].Test {
+			testLibs[f.URI] = true
+		} else {
+			addPrefixes(mainPkgs, f.AST.Package)
+		}
 	}
 	w.mu.Lock()
 	w.lib = lib
 	w.libFiles = byURI
+	w.testLibs = testLibs
+	w.libPkgsMain, w.libPkgsAll = mainPkgs, allPkgs
 	w.gen++
 	w.mu.Unlock()
 }
@@ -672,4 +687,53 @@ func (x *index) byNameAll(name string) []Target {
 		out = append(out, p.byName[name]...)
 	}
 	return out
+}
+
+// addPrefixes adds pkg and every dotted prefix of it to set.
+func addPrefixes(set map[string]bool, pkg string) {
+	for pkg != "" {
+		if set[pkg] {
+			return
+		}
+		set[pkg] = true
+		i := strings.LastIndexByte(pkg, '.')
+		if i < 0 {
+			return
+		}
+		pkg = pkg[:i]
+	}
+}
+
+// IsTestSourcePath reports whether a file belongs to a test source set (src/test, src/androidTest,
+// src/commonTest, src/jvmTest, src/androidUnitTest, src/testFixtures, ...), which sees the test
+// classpaths.
+func IsTestSourcePath(uri string) bool {
+	p := strings.ReplaceAll(uri, "\\", "/")
+	for {
+		i := strings.Index(p, "/src/")
+		if i < 0 {
+			return false
+		}
+		p = p[i+len("/src/"):]
+		set := p
+		if j := strings.IndexByte(set, '/'); j >= 0 {
+			set = set[:j]
+		}
+		if set == "test" || strings.HasSuffix(set, "Test") || strings.HasPrefix(set, "test") {
+			return true
+		}
+	}
+}
+
+// isTestLib reports whether f is a library stub from a test-only jar.
+func (w *Workspace) isTestLib(f *File) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.testLibs[f.URI]
+}
+
+func (w *Workspace) hasTestLibs() bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return len(w.testLibs) > 0
 }

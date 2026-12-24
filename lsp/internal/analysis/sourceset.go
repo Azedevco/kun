@@ -814,6 +814,9 @@ func (w *Workspace) FileVisible(from, to *File) bool {
 	if from == nil || to == nil || from == to || to == w.builtins {
 		return true
 	}
+	if w.isTestLib(to) && !IsTestSourcePath(from.URI) {
+		return false // a test-only dependency: not on the main compile classpath
+	}
 	fs := w.fileSetOf(from)
 	if fs == nil {
 		// non-KMP code (an Android app module): sees KMP sets that are compiled for the JVM
@@ -866,7 +869,7 @@ func (r *Resolver) visibleFrom(from *File, ts []Target) []Target {
 	}
 	if r.W.fileSetOf(from) == nil {
 		// non-KMP code: only KMP sets of other platforms can be hidden
-		if !r.W.hasKMP() {
+		if !r.W.hasKMP() && !r.W.hasTestLibs() {
 			return ts
 		}
 	}

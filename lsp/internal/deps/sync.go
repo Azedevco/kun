@@ -33,7 +33,9 @@ type Classpath struct {
 	Hash      string   `json:"hash"`
 	Jars      []string `json:"jars"`
 	Libraries []string `json:"libraries"` // g:a:v of resolved libraries
-	Android   string   `json:"android,omitempty"`
+	// TestJars are the Jars reached only from test-only dependencies (androidTestImplementation...)
+	TestJars []string `json:"testJars,omitempty"`
+	Android  string   `json:"android,omitempty"`
 }
 
 // Options controls Sync.
@@ -45,7 +47,7 @@ type Options struct {
 
 func projectHash(p *Project) string {
 	h := sha256.New()
-	fmt.Fprintln(h, "v3", p.Root)
+	fmt.Fprintln(h, "v4", p.Root)
 	files := append([]string(nil), p.BuildFiles...)
 	sort.Strings(files)
 	for _, f := range files {
@@ -104,10 +106,14 @@ func Sync(root string, opt Options) (*Classpath, error) {
 		return nil, err
 	}
 	cp := &Classpath{Root: root, Hash: projectHash(p)}
+	mainKeys := mainClosure(r, p, logf)
 	for _, a := range arts {
 		cp.Libraries = append(cp.Libraries, a.Coord.String())
 		if a.File != "" {
 			cp.Jars = append(cp.Jars, a.File)
+			if mainKeys != nil && !mainKeys[a.Coord.Key()] {
+				cp.TestJars = append(cp.TestJars, a.File)
+			}
 		}
 	}
 	for _, j := range p.LocalJars {
@@ -134,6 +140,32 @@ func Sync(root string, opt Options) (*Classpath, error) {
 		os.WriteFile(classpathFile(root), data, 0o644)
 	}
 	return cp, nil
+}
+
+// mainClosure returns the group:artifact keys of the libraries the main (non-test) dependencies
+// reach, or nil when every dependency is a main one. The POMs are cached by the full resolve, so
+// this second pass costs no downloads.
+func mainClosure(r *Resolver, p *Project, logf func(string, ...any)) map[string]bool {
+	if len(p.TestDeps) == 0 {
+		return nil
+	}
+	main := *p
+	main.Deps = nil
+	for _, d := range p.Deps {
+		if !p.TestDeps[d.String()] {
+			main.Deps = append(main.Deps, d)
+		}
+	}
+	arts, err := r.Resolve(&main)
+	if err != nil {
+		logf("resolve main classpath: %v", err)
+		return nil
+	}
+	keys := map[string]bool{}
+	for _, a := range arts {
+		keys[a.Coord.Key()] = true
+	}
+	return keys
 }
 
 // AndroidJar returns the android.jar for API level api: from a local SDK
