@@ -126,7 +126,7 @@ func Format(src string, indentUnit string, fromLine, toLine int) string {
 // that line carries over); a line starting with closers aligns with the line of the bracket it
 // closes. Continuation lines (operator-led, or after a line ending in an operator) get one more
 // level, except directly inside a `(`/`[` whose line goes on after it, where the bracket's own
-// level already sets them apart. Property accessors (`get()`, `private set`) are indented below
+// level already sets them apart. So does the body of an `if`, `for`, `while` or `else` without braces. Property accessors (`get()`, `private set`) are indented below
 // their property.
 func computeLevels(codeToks [][]kotlin.Token) []int {
 	type open struct {
@@ -141,6 +141,7 @@ func computeLevels(codeToks [][]kotlin.Token) []int {
 	var stack []open
 	var prevCode kotlin.Token
 	prevCodeLine := -1
+	bodies, elses := bareBodies(codeToks)
 	closedTo := -1 // for a line starting with closers: the line of the outermost bracket closed
 	for l, toks := range codeToks {
 		lc := 0
@@ -163,6 +164,14 @@ func computeLevels(codeToks [][]kotlin.Token) []int {
 		case n > 0:
 			level = stack[len(stack)-n].base
 			expr = exprLvl[stack[len(stack)-n].line] // `}.onSuccess {` continues that expression
+		case bodies[l] > 0:
+			// `if (c)` / `body`: one deeper than the line of the `if`
+			level = max(level, lvl[bodies[l]-1]+1)
+			expr = level
+		case elses[l] > 0:
+			// the else lines up with the line of its if
+			level = lvl[elses[l]-1]
+			expr = level
 		case isAccessorLine(toks) && prevCodeLine >= 0:
 			accessor[l] = true
 			p := prevCodeLine
@@ -175,9 +184,6 @@ func computeLevels(codeToks [][]kotlin.Token) []int {
 				level = lvl[p] + 1
 			}
 			expr = level
-		case prevCodeLine >= 0 && toks[0].Is("else") && codeToks[prevCodeLine][0].Is("if"):
-			// `if (c) a` / `else b`: the else lines up with its if
-			level, expr = lvl[prevCodeLine], exprLvl[prevCodeLine]
 		case prevCodeLine >= 0 && !isHeaderLine(codeToks[prevCodeLine]) && isContinuation(toks, prevCode):
 			top := open{line: -1}
 			if len(inner) > 0 {
@@ -260,6 +266,69 @@ func computeLevels(codeToks [][]kotlin.Token) []int {
 		}
 	}
 	return lvl
+}
+
+// bareBodies finds the lines that start the body of an `if`, `for`, `while` or `else` written
+// without braces, and the lines that start with an `else`. The first result maps such a body to
+// the line of its keyword, the second an else to the line of its `if`; both hold line+1, 0 is
+// none.
+func bareBodies(codeToks [][]kotlin.Token) (bodies, elses []int) {
+	bodies, elses = make([]int, len(codeToks)), make([]int, len(codeToks))
+	type level struct {
+		header int   // line+1 of the keyword whose condition this bracket holds
+		ifs    []int // lines of the ifs directly in this bracket that have no else yet
+	}
+	stack := []level{{}}
+	header := 0  // line+1 of a keyword just read: the next `(` is its condition
+	pending := 0 // line+1 of a keyword whose body comes next
+	var prev kotlin.Token
+	prevLine := -1
+	for l, toks := range codeToks {
+		for k, t := range toks {
+			if pending > 0 && k == 0 && t.Kind != kotlin.LBrace && !(t.Kind == kotlin.Op && (t.Text == ";" || t.Text == "->")) {
+				bodies[l] = pending
+			}
+			pending = 0
+			top := &stack[len(stack)-1]
+			switch {
+			case t.Kind == kotlin.LBrace || t.Kind == kotlin.LParen || t.Kind == kotlin.LBracket || t.Kind == kotlin.TemplateStart:
+				nl := level{}
+				if t.Kind == kotlin.LParen {
+					nl.header = header
+				}
+				stack = append(stack, nl)
+			case isCloser(t):
+				if len(stack) > 1 {
+					pending = top.header
+					stack = stack[:len(stack)-1]
+				}
+			case t.Kind != kotlin.Keyword:
+			case t.Is("if"):
+				header = l + 1
+				top.ifs = append(top.ifs, l)
+				prev, prevLine = t, l
+				continue
+			case t.Is("for"), t.Is("while") && !(prev.Kind == kotlin.RBrace && prevLine == l): // not `} while (c)`
+				header = l + 1
+				prev, prevLine = t, l
+				continue
+			case t.Is("else"):
+				if k+1 < len(toks) && toks[k+1].Kind == kotlin.Op && toks[k+1].Text == "->" {
+					break // a when branch
+				}
+				pending = l + 1
+				if n := len(top.ifs); n > 0 {
+					if k == 0 {
+						elses[l] = top.ifs[n-1] + 1
+					}
+					top.ifs = top.ifs[:n-1]
+				}
+			}
+			header = 0
+			prev, prevLine = t, l
+		}
+	}
+	return bodies, elses
 }
 
 // isHeaderLine reports whether toks are a `package` or `import` line (`import a.*` ends in `*`,
