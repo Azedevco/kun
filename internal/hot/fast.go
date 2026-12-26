@@ -348,6 +348,7 @@ type classInfo struct {
 	owner  string // path of the source file, "" if unknown
 	data   []byte
 	uses   []string
+	class  *classfile.Class
 }
 
 func (c *FastCompiler) newUnits() {
@@ -487,7 +488,7 @@ func (u *unit) put(rel string, b []byte) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
-		u.files[rel] = &classInfo{source: k.SourceFile, data: b, uses: k.Uses}
+		u.files[rel] = &classInfo{source: k.SourceFile, data: b, uses: k.Uses, class: k}
 	}
 	p := filepath.Join(u.mirror, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -539,7 +540,8 @@ func (u *unit) ambiguous(f string, now map[string]*source) bool {
 // In a multiplatform module a common file must not see what the platform's source sets
 // declare, but in the compiled classes they are no longer apart. As sources they are, so
 // all files that an edited one cannot see are compiled with it. `expect` declarations
-// leave no trace in class files at all and are needed as sources, too.
+// leave no trace in class files at all and are needed as sources, too. What the Compose
+// compiler has to see as a source is in stability.go.
 func (u *unit) together(edited []string, now map[string]*source) []string {
 	set := map[string]bool{}
 	for _, f := range edited {
@@ -562,8 +564,13 @@ func (u *unit) together(edited []string, now map[string]*source) []string {
 			}
 		}
 	}
+	u.addUnstable(set, u.classesOf(set), now)
+	return u.inOrder(set)
+}
+
+// inOrder lists files in the order of the build.
+func (u *unit) inOrder(set map[string]bool) []string {
 	out := slices.Collect(maps.Keys(set))
-	// the order of the build
 	pos := map[string]int{}
 	for i, f := range u.Sources {
 		pos[f] = i
@@ -583,9 +590,29 @@ type attempt struct {
 	warnings []diag.Diagnostic
 }
 
-// compile runs the compiler for files. why != "" means that the result is of no use for a
+// compile runs the compiler for files, and again with more of them if the result shows that
+// the Compose compiler needs to see the source of another class.
+func (c *FastCompiler) compile(ctx context.Context, u *unit, files []string) (*attempt, string, error) {
+	for {
+		a, why, err := c.compileOnce(ctx, u, files)
+		if a == nil {
+			return a, why, err
+		}
+		more, err := u.missing(files, a.new, c.scan())
+		if err == nil && len(more) == len(files) {
+			return a, "", nil
+		}
+		a.restore()
+		if err != nil {
+			return nil, "", err
+		}
+		files = more
+	}
+}
+
+// compileOnce runs the compiler for files. why != "" means that the result is of no use for a
 // reason that is not the user's.
-func (c *FastCompiler) compile(ctx context.Context, u *unit, files []string) (a *attempt, why string, err error) {
+func (c *FastCompiler) compileOnce(ctx context.Context, u *unit, files []string) (a *attempt, why string, err error) {
 	a = &attempt{u: u, out: c.work("out"), old: map[string][]byte{}, new: map[string][]byte{}, oldInfo: map[string]*classInfo{}}
 	if err := os.RemoveAll(a.out); err != nil {
 		return nil, "", err
@@ -662,7 +689,7 @@ func (c *FastCompiler) args(u *unit, files []string, out string) []string {
 			args[i+1] = c.localClasspath(args[i+1])
 		}
 	}
-	return args
+	return u.withStability(args, files, out+".stability")
 }
 
 // placed: every error points into a file. Others (a bad classpath, a plugin that is not
@@ -1163,6 +1190,10 @@ func (c *FastCompiler) verify(ctx context.Context, u *unit) {
 					return fail("%s", why)
 				}
 				if d := differs(a.old, a.new); d != "" {
+					if u.incremental(f) {
+						c.debugf("%s says nothing: the last build compiled it without the rest of the module", filepath.Base(f))
+						return nil
+					}
 					return fail("%s of %s differs from Gradle's", d, filepath.Base(f))
 				}
 				c.debugf("%s compiled like Gradle in %d ms", filepath.Base(f), ms(time.Since(t)))

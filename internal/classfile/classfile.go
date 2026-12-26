@@ -6,8 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -16,7 +19,15 @@ type Class struct {
 	Name       string // "com/x/Foo"
 	SourceFile string // "Foo.kt"
 	// Uses are the names of the classes that its code and declarations mention.
-	Uses []string
+	Uses      []string
+	Interface bool
+
+	// What the Compose compiler wrote down or looked up about the stability of classes.
+	Inferred   bool     // the class has a StabilityInferred annotation
+	Stability  int      // its bits: one per type parameter that matters, above them "stable"
+	TypeParams int      // the number of type parameters
+	StableRefs []string // classes whose `$stable` the code reads
+	Composable []string // classes in the signatures of composable functions, declared or called
 
 	header  string            // access flags, superclass, interfaces
 	members map[string]string // "method name desc" / "field name desc" → access flags
@@ -141,7 +152,9 @@ func Parse(b []byte) (*Class, error) {
 			c.Uses = append(c.Uses, r.utf(x.a))
 		}
 	}
+	c.compose(r)
 	access := r.u2()
+	c.Interface = access&0x0200 != 0
 	c.Name = r.text(r.u2())
 	super := r.text(r.u2())
 	var ifaces []string
@@ -172,6 +185,60 @@ func Parse(b []byte) (*Class, error) {
 	return c, nil
 }
 
+// compose fills StableRefs and Composable from the constants.
+func (c *Class) compose(r *reader) {
+	refs, sigs := map[string]bool{}, map[string]bool{}
+	for _, x := range r.cp {
+		switch x := x.(type) {
+		case ref:
+			if x.tag == 9 && r.text(x.b) == "$stable I" {
+				refs[r.text(x.a)] = true
+			}
+		case string:
+			if !strings.HasPrefix(x, "(") || !strings.Contains(x, "Landroidx/compose/runtime/Composer;") {
+				continue
+			}
+			for _, t := range strings.Split(x, ";") {
+				if i := strings.IndexByte(t, 'L'); i >= 0 { // `(I[Lcom/x/Foo`: what precedes are primitives
+					sigs[t[i+1:]] = true
+				}
+			}
+		}
+	}
+	c.StableRefs, c.Composable = slices.Sorted(maps.Keys(refs)), slices.Sorted(maps.Keys(sigs))
+}
+
+// typeParams counts the type parameters that a class signature declares:
+// `<T:Ljava/lang/Object;K::Lcom/x/I<TT;>;>Ljava/lang/Object;` has two.
+func typeParams(sig string) int {
+	if !strings.HasPrefix(sig, "<") {
+		return 0
+	}
+	n, depth, name := 0, 0, true // name: a type parameter's name can start here
+	for i := 1; i < len(sig); i++ {
+		switch sig[i] {
+		case '<':
+			depth++
+		case '>':
+			if depth == 0 {
+				return n
+			}
+			depth--
+		case ':':
+			if depth == 0 && name {
+				n++
+				name = false
+			}
+		case ';':
+			if depth == 0 {
+				// another bound of the same parameter starts with a colon
+				name = i+1 < len(sig) && sig[i+1] != ':'
+			}
+		}
+	}
+	return n
+}
+
 func (c *Class) attributes(r *reader, owner string, private bool) {
 	for range r.u2() {
 		if r.err != nil {
@@ -194,7 +261,11 @@ func (c *Class) attributes(r *reader, owner string, private bool) {
 				add(v)
 			}
 		case "Signature", "NestHost":
-			add(r.text(r.u2()))
+			v := r.text(r.u2())
+			if name == "Signature" && owner == "class" {
+				c.TypeParams = typeParams(v)
+			}
+			add(v)
 		case "Exceptions", "PermittedSubclasses", "NestMembers":
 			var l []string
 			for range r.u2() {
@@ -218,8 +289,16 @@ func (c *Class) attributes(r *reader, owner string, private bool) {
 			}
 		case "RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations":
 			for range r.u2() {
-				if t, s := r.annotation(0); !bodyAnnotations[t] {
+				t, s := r.annotation(0)
+				if !bodyAnnotations[t] {
 					add(s)
+				}
+				if t == "Landroidx/compose/runtime/internal/StabilityInferred;" && owner == "class" {
+					_, v, _ := strings.Cut(s, "parameters=Iint ")
+					v, _, _ = strings.Cut(v, ";")
+					if n, err := strconv.Atoi(v); err == nil {
+						c.Inferred, c.Stability = true, n
+					}
 				}
 			}
 		case "RuntimeVisibleParameterAnnotations", "RuntimeInvisibleParameterAnnotations":

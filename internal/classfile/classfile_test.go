@@ -64,3 +64,16 @@ func TestBroken(t *testing.T) {
 		_, _ = Parse(c) // must not panic or hang
 	}
 }
+
+func TestTypeParams(t *testing.T) {
+	for sig, want := range map[string]int{
+		"Ljava/lang/Object;":                       0,
+		"<T:Ljava/lang/Object;>Lx/A<TT;>;":         1,
+		"<T:Ljava/lang/Object;K::Lx/I<TT;>;>Lx/A;": 2,
+		"<T:Ljava/lang/Number;:Lx/I;V:TT;>Lx/A;":   2,
+	} {
+		if got := typeParams(sig); got != want {
+			t.Errorf("%s: %d, want %d", sig, got, want)
+		}
+	}
+}
