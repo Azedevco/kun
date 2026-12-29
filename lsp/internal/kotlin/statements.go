@@ -244,6 +244,7 @@ func (p *parser) skipGroup() {
 func (p *parser) skipExpr(stop map[string]bool) {
 	first := true
 	ctrlParen := false // last closed paren belonged to a control header
+	callParen := false // last closed paren ended a call's value arguments
 	var prev ptok
 	for !p.eof() {
 		t := p.cur()
@@ -257,7 +258,8 @@ func (p *parser) skipExpr(stop map[string]bool) {
 			if t.Is(";") {
 				return
 			}
-			if t.NL && !continuesAfter(prev) && !continuesBefore(t) && !ctrlParen && !p.afterInfixName(t) {
+			if t.NL && !continuesAfter(prev) && !continuesBefore(t) && !ctrlParen &&
+				!(callParen && t.Kind == LBrace) && !p.afterInfixName(t) {
 				return
 			}
 		} else if t.Kind == RParen || t.Kind == RBracket || t.Kind == RBrace || t.Kind == TemplateEnd || t.Is(";") {
@@ -266,6 +268,7 @@ func (p *parser) skipExpr(stop map[string]bool) {
 		first = false
 		wasCtrl := ctrlParen
 		ctrlParen = false
+		callParen = false
 		switch {
 		case t.Kind == At && (p.peek(1).Kind == Ident || p.peek(1).Kind == LBracket) && p.peek(1).Start == t.End &&
 			!(prev.Kind == Keyword && prev.End == t.Start):
@@ -278,6 +281,10 @@ func (p *parser) skipExpr(stop map[string]bool) {
 			p.parseControlHeader(prev)
 			ctrlParen = true
 		case t.Kind == LParen || t.Kind == LBracket:
+			// A trailing lambda may start on the next line after f(...), but a
+			// parenthesized expression alone does not introduce an argument list.
+			callParen = !wasCtrl && t.Kind == LParen && (prev.Kind == Ident || prev.Kind == RParen ||
+				prev.Kind == RBracket || prev.Is(">") && prev.End == t.Start)
 			p.skipGroup()
 		case t.Is("<") && prev.Kind == Ident && prev.End == t.Start && p.typeArgsEnd() > p.i:
 			// explicit type arguments of a call, `make<A, B.C> { ... }`: the commas inside do not

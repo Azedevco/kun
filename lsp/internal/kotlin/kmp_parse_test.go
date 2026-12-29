@@ -46,6 +46,38 @@ fun screen2(vm: Vm = make<Vm, Vm.Factory> { create(1) }, x: Boolean = a < b, y: 
 	}
 }
 
+// KoinPlugin.kt: the trailing lambda can start on the line after the call's arguments.
+func TestTrailingLambdaAfterNewline(t *testing.T) {
+	const initializer = `mk(
+        name = "Koin",
+        c = { Cfg() })
+    {
+        name = "x"
+    }`
+	src := "val koin =\n    " + initializer + "\nval next = 1"
+	f := Parse(src, false)
+	if len(f.Errors) != 0 {
+		t.Fatalf("unexpected errors: %v", f.Errors)
+	}
+	if len(f.Decls) != 2 || f.Decls[0].Name != "koin" || f.Decls[1].Name != "next" {
+		t.Fatalf("property declarations = %v", f.Decls)
+	}
+	d := f.Decls[0]
+	if d.Initializer != initializer || src[d.BodyStart:d.BodyEnd] != initializer {
+		t.Errorf("initializer = %q, body = %q, want %q", d.Initializer, src[d.BodyStart:d.BodyEnd], initializer)
+	}
+}
+
+func TestTrailingLambdaNeedsCallArguments(t *testing.T) {
+	for _, init := range []string{"(value)", "items[0]", "mk();", "if (flag) (value)"} {
+		src := "val x = " + init + "\n{ work() }"
+		f := Parse(src, false)
+		if len(f.Errors) == 0 {
+			t.Errorf("expected a separate top-level block after %q", init)
+		}
+	}
+}
+
 // kotlinconf-app: a newline after the name of an infix function continues the expression.
 func TestInfixCallContinuesAfterNewline(t *testing.T) {
 	src := `package a
